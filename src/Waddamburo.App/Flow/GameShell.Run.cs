@@ -210,6 +210,8 @@ internal sealed partial class GameShell
             ApplyRecording();
             if (s_shots is not null)
                 Application.OneTickPerFrame = true;
+            // The boot scene waits for the loads behind it: they keep the main thread's core until the switch from it.
+            Application.ShareMainCore(Active.Id == FlowScenes.Boot);
             var result = Application.Run(
                 interpolation => countFrame(interpolation),
                 tick,

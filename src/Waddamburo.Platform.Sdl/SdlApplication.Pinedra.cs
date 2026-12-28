@@ -10,6 +10,7 @@ public sealed unsafe partial class SdlApplication
 {
     private PinedraInput? _pinedraInput;
     private PinedraGlContext? _pinedra;
+    private PinedraThreadPlacer? _threadPlacer;
     private bool _pinedraLeft;
 
     // WADDAMBURO_RENDERER=pinedra: OpenGL 1.x, on Pinedra's GPU where its libGL.so.1 is the one found (SDL then has its
@@ -30,7 +31,18 @@ public sealed unsafe partial class SdlApplication
         return pinedra;
     }
 
-    private PinedraGlContext openPinedra(PinedraGlContext pinedra) => _pinedra = pinedra.Open();
+    private PinedraGlContext openPinedra(PinedraGlContext pinedra)
+    {
+        _pinedra = pinedra.Open();
+        _threadPlacer = new PinedraThreadPlacer(Libc.CurrentThreadId());
+        return _pinedra;
+    }
+
+    /// <summary>Whether the main thread only waits for work of other threads (a load): on the MiSTer they have its core too.</summary>
+    public void ShareMainCore(bool share) => _threadPlacer?.Share(share);
+
+    /// <summary>Whether a song plays: on the MiSTer its drum hits then come before the runtime's compiler.</summary>
+    public void SongPlaying(bool playing) => _threadPlacer?.Playing(playing);
 
     // As closing the window: the player left for another core from MiSTer's menu.
     private bool pinedraCoreGone()

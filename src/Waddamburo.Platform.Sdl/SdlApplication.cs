@@ -230,6 +230,7 @@ public sealed unsafe partial class SdlApplication : IDisposable
     private void disposeNativeResources()
     {
         _midi.Dispose();
+        _threadPlacer?.Dispose();
         _pinedraInput?.Dispose();
         foreach (var (_, pad) in _pads)
             if (pad != IntPtr.Zero)

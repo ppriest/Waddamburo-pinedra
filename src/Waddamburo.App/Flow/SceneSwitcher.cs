@@ -180,10 +180,12 @@ internal sealed class SceneSwitcher(
         try
         {
             HangWatch.At("loading the next scene");
+            shell.Application.ShareMainCore(true);
             transition();
         }
         finally
         {
+            shell.Application.ShareMainCore(false);
             presenter.Switching = false;
         }
         var loaded = Stopwatch.GetTimestamp();
