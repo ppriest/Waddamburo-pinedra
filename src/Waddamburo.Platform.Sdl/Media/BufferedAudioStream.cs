@@ -19,7 +19,7 @@ public sealed class BufferedAudioSource : IAudioStreamSource
 
     private readonly object _gate = new();
     private readonly NativeAudioDecoder _decoder;
-    private readonly float[] _ring;
+    private readonly SampleMemory<float> _ring;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _producer;
     private int _readPosition;
@@ -45,7 +45,7 @@ public sealed class BufferedAudioSource : IAudioStreamSource
         }
         // 2 s ahead on its own thread: a stalled decoder underruns the song, which gameplay cannot recover
         // from (a 0.5 s ring on the thread pool did on Windows while the notices reconnected).
-        _ring = new float[checked(format.SampleRate * format.Channels * 2)];
+        _ring = new(checked(format.SampleRate * format.Channels * 2));
         _producer = Task.Factory.StartNew(produce, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
     }
 
@@ -81,8 +81,8 @@ public sealed class BufferedAudioSource : IAudioStreamSource
             ObjectDisposedException.ThrowIf(_disposed, this);
             var count = Math.Min(interleavedDestination.Length, _sampleCount);
             var first = Math.Min(count, _ring.Length - _readPosition);
-            _ring.AsSpan(_readPosition, first).CopyTo(interleavedDestination);
-            _ring.AsSpan(0, count - first).CopyTo(interleavedDestination[first..]);
+            _ring.Span.Slice(_readPosition, first).CopyTo(interleavedDestination);
+            _ring.Span[..(count - first)].CopyTo(interleavedDestination[first..]);
             _readPosition = (_readPosition + count) % _ring.Length;
             _sampleCount -= count;
             Monitor.PulseAll(_gate);
@@ -112,8 +112,8 @@ public sealed class BufferedAudioSource : IAudioStreamSource
                         var writePosition = (_readPosition + _sampleCount) % _ring.Length;
                         var writable = Math.Min(count - offset, _ring.Length - _sampleCount);
                         var first = Math.Min(writable, _ring.Length - writePosition);
-                        decoded.AsSpan(offset, first).CopyTo(_ring.AsSpan(writePosition));
-                        decoded.AsSpan(offset + first, writable - first).CopyTo(_ring);
+                        decoded.AsSpan(offset, first).CopyTo(_ring.Span[writePosition..]);
+                        decoded.AsSpan(offset + first, writable - first).CopyTo(_ring.Span);
                         _sampleCount += writable;
                         if (_sampleCount == _ring.Length)
                             _ready.TrySetResult();
@@ -165,6 +165,8 @@ public sealed class BufferedAudioSource : IAudioStreamSource
         {
             _decoder.Dispose();
             _cancellation.Dispose();
+            lock (_gate)
+                _ring.Dispose();
         }
     }
 }
