@@ -13,6 +13,7 @@ public sealed class LumenMovieEditor
 {
     private readonly LumenMovieContent _content;
     private readonly List<LmbString> _strings;
+    private Dictionary<string, int>? _stringIndices; // each string's first place, made when first asked for (AddString)
     private readonly List<LmbColorTransform> _colors;
     private readonly List<LmbMatrix> _matrices;
     private readonly List<LumenTextureContent> _textures;
@@ -47,9 +48,15 @@ public sealed class LumenMovieEditor
     public uint AddString(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
-        var index = _strings.FindIndex(entry => entry.Value == value);
-        if (index >= 0)
-            return (uint)index;
+        if (_stringIndices is null)
+        {
+            _stringIndices = new(StringComparer.Ordinal);
+            for (var index = 0; index < _strings.Count; index++)
+                _stringIndices.TryAdd(_strings[index].Value, index);
+        }
+        if (_stringIndices.TryGetValue(value, out var known))
+            return (uint)known;
+        _stringIndices[value] = _strings.Count;
         _strings.Add(new LmbString(_strings.Count, value, -1));
         return (uint)(_strings.Count - 1);
     }
@@ -221,71 +228,117 @@ public sealed class LumenMovieEditor
     /// </summary>
     public void CloneLabel(uint sprite, string from, string label, Func<uint, TextureRule?> rule)
     {
+        var copies = CopyLabel(sprite, from);
+        copies.Add(label, rule);
+        copies.Finish();
+    }
+
+    /// <summary>
+    /// Several copies of label <paramref name="from"/> (each as <see cref="CloneLabel"/> makes one), written to the sprite
+    /// by <see cref="LabelCopies.Finish"/>: one at a time, each copy reads and rewrites the timeline all before it grew.
+    /// </summary>
+    public LabelCopies CopyLabel(uint sprite, string from)
+    {
         ArgumentNullException.ThrowIfNull(from);
-        ArgumentNullException.ThrowIfNull(label);
-        ArgumentNullException.ThrowIfNull(rule);
-        var done = new Dictionary<uint, (uint, TextureRule.Tint?, string?)>();
-        var definition = _sprites[sprite];
-        var labels = definition.Timeline.OfKind(LmbCommandKind.FrameLabel)
-            .Select(command => (Name: _strings[(int)command.StringIndex].Value, Frame: (int)command.Frame)).ToArray();
-        var start = labels.Single(entry => entry.Name == from).Frame;
-        var end = labels.Select(static entry => entry.Frame).Where(frame => frame > start)
-            .DefaultIfEmpty((int)definition.DeclaredFrameCount).Min();
-        var keyFrames = definition.Timeline.OfKind(LmbCommandKind.FrameKey).Select(static key => (int)key.Frame).ToHashSet();
-        var first = keyFrames.Where(frame => frame <= start).DefaultIfEmpty(start).Max();
-        var offset = (int)definition.DeclaredFrameCount - first;
-        var added = new List<LmbTimelineCommand>();
-        var copying = false;
-        // The movie may reach the copy by playing forward (from whatever frame came last, the last label's
-        // leftovers on screen) rather than by seeking to its keyframe: the copy's first frame clears every
-        // depth and places the keyframe's display list itself.
-        var keyCommands = new List<LmbTimelineCommand>();
-        var inKey = false;
-        foreach (var command in definition.Timeline)
+        return new LabelCopies(this, sprite, from);
+    }
+
+    /// <summary>Copies of one of a sprite's labels being made (<see cref="CopyLabel"/>).</summary>
+    public sealed class LabelCopies
+    {
+        private readonly LumenMovieEditor _editor;
+        private readonly uint _sprite;
+        private readonly LmbSpriteDefinition _definition;
+        private readonly int _start, _end, _first;
+        // The source keyframe's display list, and the frames copied (their labels left out).
+        private readonly List<LmbTimelineCommand> _key = [], _frames = [];
+        private readonly LmbTimelineCommand[] _clear;
+        private readonly LmbTimelineCommand _label;
+        private readonly List<LmbTimelineCommand> _added = [];
+        private uint _frameCount, _labelCount;
+
+        internal LabelCopies(LumenMovieEditor editor, uint sprite, string from)
         {
-            if (command is { Kind: LmbCommandKind.ShowFrame or LmbCommandKind.FrameKey })
-                inKey = command is { Kind: LmbCommandKind.FrameKey } key && key.Frame == first;
-            else if (inKey && command is not { Kind: LmbCommandKind.FrameLabel })
-                keyCommands.Add(command is { Kind: LmbCommandKind.PlaceObject } place ? replace(place, rule, done) : command);
-        }
-        var depths = definition.Timeline.OfKind(LmbCommandKind.PlaceObject).Select(static place => place.Depth).Distinct().ToArray();
-        var template = _removeTemplate ??= _sprites.Values.SelectMany(static sprite => sprite.Timeline)
-            .OfKind(LmbCommandKind.RemoveObject).First();
-        var clearing = false;
-        foreach (var command in definition.Timeline)
-        {
-            switch (command)
+            (_editor, _sprite, _definition) = (editor, sprite, editor._sprites[sprite]);
+            (_frameCount, _labelCount) = (_definition.DeclaredFrameCount, _definition.DeclaredLabelCount);
+            var timeline = _definition.Timeline;
+            var labels = timeline.OfKind(LmbCommandKind.FrameLabel)
+                .Select(command => (Name: editor._strings[(int)command.StringIndex].Value, Frame: (int)command.Frame)).ToArray();
+            _start = labels.Single(entry => entry.Name == from).Frame;
+            _end = labels.Select(static entry => entry.Frame).Where(frame => frame > _start)
+                .DefaultIfEmpty((int)_definition.DeclaredFrameCount).Min();
+            _first = timeline.OfKind(LmbCommandKind.FrameKey).Select(static key => (int)key.Frame).Where(frame => frame <= _start)
+                .DefaultIfEmpty(_start).Max();
+            var inKey = false;
+            var copying = false;
+            foreach (var command in timeline)
             {
-                case { Kind: LmbCommandKind.ShowFrame } show:
-                    copying = show.Frame >= first && show.Frame < end;
-                    clearing = copying && show.Frame == first && keyCommands.Count > 0;
-                    if (copying)
-                        added.Add(show with { Frame = (uint)(show.Frame + offset) });
-                    if (clearing)
-                    {
-                        added.AddRange(depths.Select(depth => template with { CharacterId = 0, PackedDepth = (uint)depth << 16 }));
-                        added.AddRange(keyCommands);
-                    }
+                if (command.Kind is LmbCommandKind.ShowFrame or LmbCommandKind.FrameKey)
+                {
+                    inKey = command.Kind == LmbCommandKind.FrameKey && command.Frame == _first;
+                    copying = command.Frame >= _first && command.Frame < _end;
+                }
+                else if (command.Kind == LmbCommandKind.FrameLabel)
                     continue;
-                case { Kind: LmbCommandKind.FrameKey } key:
-                    copying = key.Frame >= first && key.Frame < end;
-                    if (copying)
-                        added.Add(key with { Frame = (uint)(key.Frame + offset) });
-                    continue;
-                case { Kind: LmbCommandKind.FrameLabel }:
-                    continue;
+                else if (inKey)
+                    _key.Add(command);
+                if (copying)
+                    _frames.Add(command);
             }
-            // The first frame's placements come from its keyframe above; its scripts (stop()) stay.
-            if (copying && (!clearing || command is { Kind: LmbCommandKind.DoAction }))
-                added.Add(command is { Kind: LmbCommandKind.PlaceObject } place ? replace(place, rule, done) : command);
+            var remove = editor._removeTemplate ??= editor._sprites.Values.SelectMany(static other => other.Timeline)
+                .OfKind(LmbCommandKind.RemoveObject).First();
+            _clear = _key.Count == 0 ? [] : [.. timeline.OfKind(LmbCommandKind.PlaceObject).Select(static place => place.Depth).Distinct()
+                .Select(depth => remove with { CharacterId = 0, PackedDepth = (uint)depth << 16 })];
+            _label = timeline.OfKind(LmbCommandKind.FrameLabel).First();
         }
-        var labelTemplate = definition.Timeline.OfKind(LmbCommandKind.FrameLabel).First();
-        added.Add(labelTemplate with { StringIndex = AddString(label), Frame = (uint)(start + offset) });
-        _sprites[sprite] = definition with
+
+        /// <summary>One more copy, under <paramref name="label"/>.</summary>
+        public void Add(string label, Func<uint, TextureRule?> rule)
         {
-            Timeline = [.. definition.Timeline, .. added],
-            DeclaredFrameCount = (uint)(end + offset),
-            DeclaredLabelCount = definition.DeclaredLabelCount + 1,
+            ArgumentNullException.ThrowIfNull(label);
+            ArgumentNullException.ThrowIfNull(rule);
+            var done = new Dictionary<uint, (uint, TextureRule.Tint?, string?)>();
+            LmbTimelineCommand copy(LmbTimelineCommand command) =>
+                command.Kind == LmbCommandKind.PlaceObject ? _editor.replace(command, rule, done) : command;
+            var offset = (int)_frameCount - _first;
+            // The movie may reach the copy by playing forward (from whatever frame came last, the last label's
+            // leftovers on screen) rather than by seeking to its keyframe: the copy's first frame clears every
+            // depth and places the keyframe's display list itself.
+            LmbTimelineCommand[] key = [.. _key.Select(copy)];
+            var clearing = false;
+            foreach (var command in _frames)
+            {
+                switch (command.Kind)
+                {
+                    case LmbCommandKind.ShowFrame:
+                        _added.Add(command with { Frame = (uint)(command.Frame + offset) });
+                        clearing = command.Frame == _first && key.Length > 0;
+                        if (clearing)
+                        {
+                            _added.AddRange(_clear);
+                            _added.AddRange(key);
+                        }
+                        break;
+                    case LmbCommandKind.FrameKey:
+                        _added.Add(command with { Frame = (uint)(command.Frame + offset) });
+                        break;
+                    // The first frame's placements come from its keyframe above; its scripts (stop()) stay.
+                    case var kind when !clearing || kind == LmbCommandKind.DoAction:
+                        _added.Add(copy(command));
+                        break;
+                }
+            }
+            _added.Add(_label with { StringIndex = _editor.AddString(label), Frame = (uint)(_start + offset) });
+            _frameCount = (uint)(_end + offset);
+            _labelCount++;
+        }
+
+        /// <summary>Writes the copies to the sprite (which nothing else may have changed since).</summary>
+        public void Finish() => _editor._sprites[_sprite] = _definition with
+        {
+            Timeline = [.. _definition.Timeline, .. _added],
+            DeclaredFrameCount = _frameCount,
+            DeclaredLabelCount = _labelCount,
         };
     }
 

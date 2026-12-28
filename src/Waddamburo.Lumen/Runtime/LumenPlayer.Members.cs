@@ -238,15 +238,18 @@ public sealed partial class LumenPlayer
                 LumenScriptWatchdog.Catch(Name, string.Join(" > ", _calls.Take(_callDepth).Select(functionName)));
             if (status != Avm1ExecutionStatus.Success)
             {
-                var unsupported = status == Avm1ExecutionStatus.Unsupported
-                    ? Avm1Interpreter.DescribeUnsupported(function.Body)
-                    : string.Empty;
-                reportOnce(
-                    "LUM_AVM_FUNCTION_DEFERRED",
-                    timelineTarget.CharacterId,
-                    timelineTarget.Frame,
-                    $"AVM function body requires unsupported semantics or failed with {status}"
-                    + (unsupported.Length == 0 ? "." : $": {unsupported}."));
+                if (firstFailure("LUM_AVM_FUNCTION_DEFERRED", timelineTarget, function.Body, (int)status))
+                {
+                    var unsupported = status == Avm1ExecutionStatus.Unsupported
+                        ? Avm1Interpreter.DescribeUnsupported(function.Body)
+                        : string.Empty;
+                    reportOnce(
+                        "LUM_AVM_FUNCTION_DEFERRED",
+                        timelineTarget.CharacterId,
+                        timelineTarget.Frame,
+                        $"AVM function body requires unsupported semantics or failed with {status}"
+                        + (unsupported.Length == 0 ? "." : $": {unsupported}."));
+                }
                 // It keeps what it did, as its writes already are: the clips it created are placed, its host commands
                 // sent (left out, a script holds clips that never reach the stage). Its playback change is not made.
                 context.Commit();
@@ -296,6 +299,8 @@ public sealed partial class LumenPlayer
     private void registerClass(string exportName, Avm1FunctionValue function)
     {
         _classes[exportName] = function;
+        _constructs.Clear();
+        _placesConstructed.Clear();
         bindClass(_root, exportName, function);
     }
 
@@ -358,8 +363,9 @@ public sealed partial class LumenPlayer
             {
                 if (frame > instance.Frame)
                 {
+                    var jump = frame > instance.Frame + 1 && beginJump(instance) ? frame : -1;
                     for (var nextFrame = instance.Frame + 1; nextFrame <= frame; nextFrame++)
-                        enterFrame(instance, nextFrame, queueActions: nextFrame == frame);
+                        enterFrame(instance, nextFrame, queueActions: nextFrame == frame, jump);
                 }
                 else
                 {
@@ -385,8 +391,9 @@ public sealed partial class LumenPlayer
                     || _pendingConstructions.Exists(pending => pending.Instance == child)
                     || !_sprites.TryGetValue(child.CharacterId, out var childTimeline))
                     continue;
-                foreach (var action in childTimeline.Frames[child.Frame].OfKind(LmbCommandKind.DoAction))
-                    enqueueAction(child, action);
+                foreach (var action in childTimeline.Frames[child.Frame])
+                    if (action.Kind == LmbCommandKind.DoAction)
+                        enqueueAction(child, action);
             }
             snapshotInstances(instance);
         }

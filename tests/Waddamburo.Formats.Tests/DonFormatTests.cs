@@ -53,6 +53,38 @@ public sealed class DonFormatTests
     }
 
     [Fact]
+    public void BoneTransformsAreTheProductsOfTheirParts()
+    {
+        var random = new Random(1);
+        var values = new float[DonSkeleton.CharacterValuesPerFrame];
+        for (var index = 0; index < values.Length; index++)
+            values[index] = random.NextSingle() * 4 - 2;
+        var animation = DonAnimationFile.Parse(createAnimation([values]));
+        var skeleton = DonSkeleton.ForAnimation(animation);
+
+        var world = skeleton.EvaluateWorld(animation.GetFrame(0));
+
+        for (var index = 0; index < world.Length; index++)
+        {
+            var channel = skeleton.Channels[index];
+            var expected = channel.ValueOffset < 0 ? Matrix4x4.Identity : local(values.AsSpan(channel.ValueOffset, channel.ValueCount));
+            if (channel.ParentIndex >= 0)
+                expected *= world[channel.ParentIndex];
+            for (var cell = 0; cell < 16; cell++)
+                Assert.Equal(expected[cell / 4, cell % 4], world[index][cell / 4, cell % 4], 0.0005f);
+        }
+
+        static Matrix4x4 local(ReadOnlySpan<float> part)
+        {
+            var scale = part.Length == 9 ? Matrix4x4.CreateScale(part[6], part[7], part[8]) : Matrix4x4.Identity;
+            var turns = part.Length >= 6
+                ? Matrix4x4.CreateRotationX(part[3]) * Matrix4x4.CreateRotationY(part[4]) * Matrix4x4.CreateRotationZ(part[5])
+                : Matrix4x4.Identity;
+            return scale * turns * Matrix4x4.CreateTranslation(part[0], part[1], part[2]);
+        }
+    }
+
+    [Fact]
     public void RejectsMalformedAndResourceExcessiveAnimations()
     {
         Assert.Throws<FormatReadException>(() => DonAnimationFile.Parse(createAnimation([], 1.5f)));

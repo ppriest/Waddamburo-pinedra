@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Collections.Immutable;
 
 namespace Waddamburo.Lumen.Provider;
@@ -12,7 +13,11 @@ public enum WdKind { State, Event, List, Request }
 /// <param name="Scope">When it has a value (free-movies.md, Scopes): app, session, or a screen. A request: the screen that takes it.</param>
 /// <param name="Description">What the name represents in the game.</param>
 /// <param name="Sample">A plausible value (an event: its arguments, comma separated), for previews and documentation.</param>
-public sealed record WdName(string Name, WdKind Kind, string Type, string Scope, string Description, string Sample = "");
+public sealed record WdName(string Name, WdKind Kind, string Type, string Scope, string Description, string Sample = "")
+{
+    /// <summary>Its place in <see cref="WdNames.All"/>: a key that costs nothing to hash.</summary>
+    internal int Id { get; init; } = -1;
+}
 
 /// <summary>
 /// Every name the engine publishes to movies: the one list the runtime checks reads against, and the one the editor,
@@ -29,7 +34,7 @@ public static class WdNames
 
     public const int Version = 1;
 
-    public static ImmutableArray<WdName> All { get; } =
+    public static ImmutableArray<WdName> All { get; } = numbered(
     [
         new("play.score", WdKind.State, "number", "play", "This drum's score.", "123450"),
         new("play.combo", WdKind.State, "number", "play", "Notes hit in a row; 0 after a miss.", "57"),
@@ -642,9 +647,12 @@ public static class WdNames
         new("lobby.back", WdKind.Request, "", "online", "A step back: the prompt, the share question, the rooms page, the room, then to the entry (as the back button).", ""),
         new("lobby.donRoom", WdKind.Request, "", "online", "Opens the Don-chan room (the signed-in player's costumes; Green), out of a room.", ""),
         new("lobby.chooseSong", WdKind.Request, "", "online", "This player's turn (match.turn mine): to Song Select to pick the song.", ""),
-    ];
+    ]);
 
-    private static readonly ImmutableDictionary<string, WdName> ByName = All.ToImmutableDictionary(static name => name.Name, StringComparer.Ordinal);
+    private static ImmutableArray<WdName> numbered(ImmutableArray<WdName> names) => [.. names.Select(static (name, index) => name with { Id = index })];
+
+    // Every value the engine tells a movie is looked up here, some hundred times a tick.
+    private static readonly FrozenDictionary<string, WdName> ByName = All.ToFrozenDictionary(static name => name.Name, StringComparer.Ordinal);
 
     public static WdName? Find(string name) => ByName.GetValueOrDefault(name);
 }

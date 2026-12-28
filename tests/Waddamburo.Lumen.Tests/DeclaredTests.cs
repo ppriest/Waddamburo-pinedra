@@ -31,10 +31,10 @@ public sealed class DeclaredTests
         }
         """;
 
-    private static LumenPlayer load()
+    private static LumenPlayer load(string? package = null, string stop = "stop();")
     {
         // A labelled frame says it was reached.
-        var assembled = MoviePackage.Assemble(Movie, file => file == "stop.as" ? "stop();" : $"_root.at = \"{file[..^3]}\"; stop();");
+        var assembled = MoviePackage.Assemble(package ?? Movie, file => file == "stop.as" ? stop : $"_root.at = \"{file[..^3]}\"; stop();");
         var read = LmbSemanticReader.Read(LmbFile.Parse(assembled.Lmb), validationContext: new LmbSemanticValidationContext(1));
         Assert.Empty(read.Diagnostics);
         return new LumenPlayer(read.Value, 1280, 720)
@@ -53,9 +53,24 @@ public sealed class DeclaredTests
     }
 
     [Fact]
+    public void AMovieReadsTheMusicWhenAnythingOfItNamesIt()
+    {
+        Assert.False(load().ReadsMusic);
+        Assert.True(load(stop: "if (Wd.get('music.energy') > 0.5) stop(); stop();").ReadsMusic);
+        Assert.True(load(stop: "var level = 'bass'; Wd.get('music.' + level); stop();").ReadsMusic);
+        Assert.True(load(Movie.Replace("play.score", "music.title")).ReadsMusic); // a bound text field
+        Assert.True(load(Movie.Replace("play.goGo", "music.paused")).ReadsMusic); // a layer's "show"
+        Assert.True(load(Movie.Replace("transition.phase", "music.category")).ReadsMusic); // a sprite's "on"
+        var mirrored = load();
+        mirrored.ProviderTap = static _ => { };
+        Assert.True(mirrored.ReadsMusic);
+    }
+
+    [Fact]
     public void LayersShowByStateAndSpritesJumpOnChangesAndEvents()
     {
         var player = load();
+        Assert.True(player.ReadsProvider); // no script names Wd, but its layers and clips are bound to states
         player.Advance();
         Assert.False(player.TryGetInstanceBounds("gogo", out _));
         Assert.False(player.TryGetInstanceBounds("master", out _));

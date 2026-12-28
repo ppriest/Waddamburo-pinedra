@@ -8,7 +8,7 @@ public readonly record struct LumenMatrix(float M11, float M12, float M21, float
         (M11 * x + M21 * y + X, M12 * x + M22 * y + Y);
 
     /// <summary>Composes this local transform followed by its parent transform.</summary>
-    public LumenMatrix Then(LumenMatrix parent) =>
+    public LumenMatrix Then(in LumenMatrix parent) =>
         new(
             parent.M11 * M11 + parent.M21 * M12,
             parent.M12 * M11 + parent.M22 * M12,

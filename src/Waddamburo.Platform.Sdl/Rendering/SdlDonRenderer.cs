@@ -103,6 +103,7 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
     private readonly Target[] _targets = new Target[5];
     private readonly float[] _poseUniforms = new float[16 * (PaletteSize + 1)];
     private Matrix4x4[]? _animatedWorld; // reused each frame (EvaluateWorld into it)
+    private Matrix4x4?[]? _inverseBind;
     private readonly bgfx.ProgramHandle _modelProgram;
     private readonly bgfx.ProgramHandle _postProgram;
     private readonly bgfx.VertexBufferHandle _postTriangle;
@@ -533,12 +534,18 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
             // centred, so a frozen pose saves as a centred picture.
             if (playerIndex == PreviewSlot && animatedWorld.Length > BodyBone)
                 turned = Matrix4x4.CreateTranslation(_bindWorld[BodyBone].Translation - animatedWorld[BodyBone].Translation) * turned;
+            var inverseBinds = _inverseBind ??= [.. _bindWorld.Select(static bind => Matrix4x4.Invert(bind, out var inverse) ? inverse : (Matrix4x4?)null)];
+            var turns = !turned.IsIdentity;
             for (var index = 0; index < PaletteSize; index++)
             {
-                if (index < animatedWorld.Length && Matrix4x4.Invert(_bindWorld[index], out var inverseBind))
-                    matrices[index + 1] = inverseBind * animatedWorld[index] * turned;
-                else
+                if (index >= inverseBinds.Length || inverseBinds[index] is not { } inverseBind)
+                {
                     matrices[index + 1] = Matrix4x4.Identity;
+                    continue;
+                }
+                DonSkeleton.Multiply(in inverseBind, in animatedWorld[index], out matrices[index + 1]);
+                if (turns)
+                    matrices[index + 1] *= turned;
             }
             expression = _skeleton.GetExpression(frame);
         }

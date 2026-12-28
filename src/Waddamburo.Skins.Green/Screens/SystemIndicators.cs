@@ -107,6 +107,8 @@ public sealed class SystemIndicators : ISystemIndicators
         // during the boot screens it stays off.
         _coinsVisible = scene is not (ScreenKind.Play or ScreenKind.Boot or ScreenKind.DanSelect);
         call(_card, "SetScene", LumenHostValue.FromNumber(scene == ScreenKind.Entry ? 1 : 0));
+        if (_cardVisible)
+            pushCard();
         // Song Select shows the unjoined player's message; the authored indicator movie
         // positions it on the available side and runs its fade animation.
         var rejoin = scene == ScreenKind.Entry && Rejoin;
@@ -311,13 +313,19 @@ public sealed class SystemIndicators : ISystemIndicators
         // 0 good, 1 warning, 2 disconnected (network_icon LABEL); no server configured: disconnected.
         // Every tick: the argument lists are kept (the values are a few constants).
         call(_network, "SetType", Numbers[Math.Clamp(NetworkIcon?.Invoke() ?? 2, 0, 2)]);
+        if (_cardVisible) // the game tells it in every scene: nothing shows of it in the others
+            pushCard();
+        _network.Advance();
+        _card.Advance();
+        _coins.Advance();
+    }
+
+    private void pushCard()
+    {
         call(_card, "SetOnline", Numbers[_online ? 1 : 0]);
         call(_card, "SetCamera", Numbers[0]);
         call(_card, "SetBncoin", Numbers[0]);
         call(_card, "SetBurst", NoBurst);
-        _network.Advance();
-        _card.Advance();
-        _coins.Advance();
     }
 
     /// <summary>Visible overlays under (msg_coins) or over (network, card prompt) the intermission.</summary>

@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Numerics;
+using System.Runtime.CompilerServices;
 using Waddamburo.Formats.IO;
 
 namespace Waddamburo.Formats.Don;
@@ -59,8 +60,13 @@ public sealed class DonSkeleton
         for (var index = 0; index < Channels.Length; index++)
         {
             var channel = Channels[index];
-            var local = localTransform(frame, channel);
-            destination[index] = channel.ParentIndex < 0 ? local : local * destination[channel.ParentIndex];
+            if (channel.ParentIndex < 0)
+                localTransform(frame, channel, out destination[index]);
+            else
+            {
+                localTransform(frame, channel, out var local);
+                Multiply(in local, in destination[channel.ParentIndex], out destination[index]);
+            }
         }
     }
 
@@ -122,20 +128,52 @@ public sealed class DonSkeleton
         return new DonSkeleton(channels.MoveToImmutable(), 291);
     }
 
-    private static Matrix4x4 localTransform(ReadOnlySpan<float> frame, DonBoneChannel channel)
+    // Scale, then the turns about X, Y and Z, then the translation, written out: 39 bones a frame, and the matrix type's
+    // own products are slow where it has no vector instructions (ARM32).
+    private static void localTransform(ReadOnlySpan<float> frame, in DonBoneChannel channel, out Matrix4x4 local)
     {
+        local = Matrix4x4.Identity;
         if (channel.ValueOffset < 0)
-            return Matrix4x4.Identity;
-        var offset = channel.ValueOffset;
-        var translation = Matrix4x4.CreateTranslation(frame[offset], frame[offset + 1], frame[offset + 2]);
-        if (channel.ValueCount == 3)
-            return translation;
-        var rotation = Matrix4x4.CreateRotationX(frame[offset + 3])
-            * Matrix4x4.CreateRotationY(frame[offset + 4])
-            * Matrix4x4.CreateRotationZ(frame[offset + 5]);
-        var scale = channel.ValueCount == 9
-            ? Matrix4x4.CreateScale(frame[offset + 6], frame[offset + 7], frame[offset + 8])
-            : Matrix4x4.Identity;
-        return scale * rotation * translation;
+            return;
+        var values = frame.Slice(channel.ValueOffset, channel.ValueCount);
+        (local.M41, local.M42, local.M43) = (values[0], values[1], values[2]);
+        if (values.Length < 6)
+            return;
+        var (sinX, cosX) = MathF.SinCos(values[3]);
+        var (sinY, cosY) = MathF.SinCos(values[4]);
+        var (sinZ, cosZ) = MathF.SinCos(values[5]);
+        var (scaleX, scaleY, scaleZ) = values.Length == 9 ? (values[6], values[7], values[8]) : (1f, 1f, 1f);
+        var (sinXsinY, cosXsinY) = (sinX * sinY, cosX * sinY);
+        local.M11 = scaleX * cosY * cosZ;
+        local.M12 = scaleX * cosY * sinZ;
+        local.M13 = scaleX * -sinY;
+        local.M21 = scaleY * (sinXsinY * cosZ - cosX * sinZ);
+        local.M22 = scaleY * (sinXsinY * sinZ + cosX * cosZ);
+        local.M23 = scaleY * sinX * cosY;
+        local.M31 = scaleZ * (cosXsinY * cosZ + sinX * sinZ);
+        local.M32 = scaleZ * (cosXsinY * sinZ - sinX * cosZ);
+        local.M33 = scaleZ * cosX * cosY;
+    }
+
+    /// <summary>The product of two transforms whose last column is (0, 0, 0, 1), as every bone's is.</summary>
+    public static void Multiply(in Matrix4x4 left, in Matrix4x4 right, out Matrix4x4 product)
+    {
+        Unsafe.SkipInit(out product);
+        product.M11 = left.M11 * right.M11 + left.M12 * right.M21 + left.M13 * right.M31;
+        product.M12 = left.M11 * right.M12 + left.M12 * right.M22 + left.M13 * right.M32;
+        product.M13 = left.M11 * right.M13 + left.M12 * right.M23 + left.M13 * right.M33;
+        product.M14 = 0;
+        product.M21 = left.M21 * right.M11 + left.M22 * right.M21 + left.M23 * right.M31;
+        product.M22 = left.M21 * right.M12 + left.M22 * right.M22 + left.M23 * right.M32;
+        product.M23 = left.M21 * right.M13 + left.M22 * right.M23 + left.M23 * right.M33;
+        product.M24 = 0;
+        product.M31 = left.M31 * right.M11 + left.M32 * right.M21 + left.M33 * right.M31;
+        product.M32 = left.M31 * right.M12 + left.M32 * right.M22 + left.M33 * right.M32;
+        product.M33 = left.M31 * right.M13 + left.M32 * right.M23 + left.M33 * right.M33;
+        product.M34 = 0;
+        product.M41 = left.M41 * right.M11 + left.M42 * right.M21 + left.M43 * right.M31 + right.M41;
+        product.M42 = left.M41 * right.M12 + left.M42 * right.M22 + left.M43 * right.M32 + right.M42;
+        product.M43 = left.M41 * right.M13 + left.M42 * right.M23 + left.M43 * right.M33 + right.M43;
+        product.M44 = 1;
     }
 }

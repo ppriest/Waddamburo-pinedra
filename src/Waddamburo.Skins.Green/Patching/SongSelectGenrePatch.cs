@@ -244,6 +244,7 @@ public static class SongSelectGenrePatch
         for (var slot = 0; slot < Slots; slot++)
             colours[slot] = editor.AddColorTransform(256, 256, 256);
         ColoursByMovie[movie] = colours;
+        var copies = sprites.Select(sprite => editor.CopyLabel(sprite, Source)).ToArray();
         for (var slot = 0; slot < Slots; slot++)
         {
             var colour = colours[slot];
@@ -262,10 +263,12 @@ public static class SongSelectGenrePatch
                 if (original == profile.Spine)
                     addPattern(editor, profile, copy, current, patternAlpha);
             };
-            foreach (var sprite in sprites)
-                editor.CloneLabel(sprite, Source, Label(slot), rule);
+            foreach (var copy in copies)
+                copy.Add(Label(slot), rule);
             editor.SpriteCloned = null;
         }
+        foreach (var copy in copies)
+            copy.Finish();
         editor.Commit();
     }
 }

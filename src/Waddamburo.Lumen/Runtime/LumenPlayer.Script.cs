@@ -131,11 +131,12 @@ public sealed partial class LumenPlayer
         // Boolean(x) as a conversion function (attract title polls its stream this way).
         if (name == "Boolean")
             return new Avm1Lookup(true, arguments.Count > 0 && toBoolean(arguments[0]));
-        reportOnce(
-            "LUM_AVM_CALL_UNRESOLVED",
-            instance.CharacterId,
-            instance.Frame,
-            $"AVM function '{name}' is not registered; undefined was returned.");
+        if (firstFailure("LUM_AVM_CALL_UNRESOLVED", instance, name))
+            reportOnce(
+                "LUM_AVM_CALL_UNRESOLVED",
+                instance.CharacterId,
+                instance.Frame,
+                $"AVM function '{name}' is not registered; undefined was returned.");
         return default;
     }
 

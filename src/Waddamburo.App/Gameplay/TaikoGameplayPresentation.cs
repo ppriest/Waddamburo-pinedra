@@ -144,7 +144,7 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
         start(charts, scene, courses, side, waiwai, reviews);
         _songEnd = charts.Count == 0 ? TimeSpan.Zero : charts.Max(TaikoResultBanner.Time);
         // Lanes are built one after the other: what each published while being built reaches every movie here.
-        var everyone = scene.Player.Layers.Select(static layer => layer.Player).ToArray();
+        var everyone = scene.Player.Layers.Select(static layer => layer.Player).Where(static movie => movie.ReadsProvider).ToArray();
         foreach (var built in _lanes)
         {
             built.Everyone = everyone;
@@ -716,7 +716,7 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
         /// <summary>What this lane has published so far.</summary>
         public Dictionary<string, LumenHostValue> Published { get; } = new(StringComparer.Ordinal);
 
-        /// <summary>Every movie on stage, told this drum's values under its player number.</summary>
+        /// <summary>Every movie on stage that can read them, told this drum's values under its player number.</summary>
         public LumenPlayer[] Everyone { get; set; } = [];
 
         public void Publish(string name, LumenHostValue value) => _publish(name, value);
@@ -865,13 +865,15 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
             Drum = (players == 2 ? lane : side) + 1;
             var mine = _mine = layers.Where(pair => !(players == 2 && GameplaySceneComposition.SharedRoles.Contains(pair.Key)))
                 .Select(static pair => pair.Value.Player).ToArray();
+            // Not the game's movies: some values change every frame, and a lane has some forty of them.
+            var readers = mine.Where(static movie => movie.ReadsProvider).ToArray();
             var published = Published;
             void publish(string name, LumenHostValue value)
             {
                 if (published.TryGetValue(name, out var before) && before == value)
                     return; // most ticks nothing changed: not worth a walk over the movies
                 published[name] = value;
-                foreach (var movie in mine) movie.Publish(name, value);
+                foreach (var movie in readers) movie.Publish(name, value);
                 foreach (var movie in Everyone) movie.Publish(name, value, Drum);
                 gameMovies.State(name, value);
             }
@@ -882,13 +884,13 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
                 if (published.TryGetValue(key, out var before) && before == value)
                     return;
                 published[key] = value;
-                foreach (var movie in mine) movie.PublishItem(name, index, value);
+                foreach (var movie in readers) movie.PublishItem(name, index, value);
                 foreach (var movie in Everyone) movie.PublishItem(name, index, value, Drum);
                 gameMovies.Item(name, index, value);
             }
             void emit(string name, params ReadOnlySpan<LumenHostValue> arguments)
             {
-                foreach (var movie in mine) movie.Emit(name, arguments);
+                foreach (var movie in readers) movie.Emit(name, arguments);
                 foreach (var movie in Everyone) movie.EmitFor(Drum, name, arguments);
                 gameMovies.Event(name, arguments);
             }

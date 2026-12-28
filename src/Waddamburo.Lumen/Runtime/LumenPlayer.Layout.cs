@@ -17,13 +17,13 @@ public sealed partial class LumenPlayer
     public IReadOnlyDictionary<(uint Sprite, long Depth), MovieItem>? Items { get; init; }
 
     /// <summary>Layers shown only while a Wd state says so (a package's "show"), by their sprite and depth.</summary>
-    public IReadOnlyDictionary<(uint Sprite, long Depth), MovieShow>? Shows { get; init; }
+    public IReadOnlyDictionary<(uint Sprite, long Depth), MovieShow>? Shows { get; init { field = value; _readsMusic = null; } }
 
     /// <summary>Sprites that jump to a label on a Wd state's change or an event (a package's "on"), by character id.</summary>
-    public IReadOnlyDictionary<uint, ImmutableArray<MovieOn>>? Ons { get; init; }
+    public IReadOnlyDictionary<uint, ImmutableArray<MovieOn>>? Ons { get; init { field = value; _readsMusic = null; } }
 
     /// <summary>Layers drawn in a skin colour (a package's "tint"), by their sprite and depth.</summary>
-    public IReadOnlyDictionary<(uint Sprite, long Depth), string>? Tints { get; init; }
+    public IReadOnlyDictionary<(uint Sprite, long Depth), string>? Tints { get; init { field = value; _readsMusic = null; } }
 
     private static readonly IReadOnlyDictionary<uint, MovieLayout> NoLayouts = new Dictionary<uint, MovieLayout>();
 
@@ -78,10 +78,10 @@ public sealed partial class LumenPlayer
         if (_reaching is null)
             findReach();
         var own = _declaring!.Contains(instance.CharacterId);
-        var children = instance.Children.Values;
+        var children = instance.Children;
         for (var index = 0; index < children.Count; index++)
         {
-            if (children[index] is not { Removed: false } child)
+            if (children.At(index) is not { Removed: false } child)
                 continue;
             if (own && Shows is { Count: > 0 } shows && shows.TryGetValue((instance.CharacterId, child.Depth - TimelineDepthBase), out var show))
                 child.Visible = shown(show);

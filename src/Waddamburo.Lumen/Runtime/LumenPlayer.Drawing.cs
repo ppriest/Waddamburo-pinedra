@@ -10,7 +10,8 @@ public sealed partial class LumenPlayer
     private void applyPlacement(
         DisplayInstance parent,
         in LmbTimelineCommand placement,
-        bool queueActions)
+        bool queueActions,
+        bool jumping = false)
     {
         var depth = TimelineDepthBase + placement.Depth;
         parent.Children.TryGetValue(depth, out var instance);
@@ -36,6 +37,7 @@ public sealed partial class LumenPlayer
                     PlacementId = placement.PlacementId,
                     FirstFrame = placement.FirstFrame,
                     FromTimeline = true,
+                    BornInJump = jumping ? _jump : 0,
                 };
                 parent.Children[depth] = instance;
                 applyPlacementFields(instance, placement, isNew: true);
@@ -55,7 +57,16 @@ public sealed partial class LumenPlayer
                 applyPlacementFields(instance, placement, isNew: false);
                 break;
             case 3 when instance is not null:
-                if (instance.CharacterId != placement.CharacterId)
+                if (instance.CharacterId != placement.CharacterId && jumping && instance.BornInJump == _jump
+                    && !_sprites.ContainsKey(instance.CharacterId) && !_sprites.ContainsKey(placement.CharacterId))
+                {
+                    // Pictures swapped on the way of a jump: the one it made changes instead of a new one for each.
+                    instance.CharacterId = placement.CharacterId;
+                    instance.PlacementId = placement.PlacementId;
+                    instance.FirstFrame = placement.FirstFrame;
+                    applyPlacementFields(instance, placement, isNew: false);
+                }
+                else if (instance.CharacterId != placement.CharacterId)
                 {
                     instance.Removed = true;
                     var replacement = new DisplayInstance(placement.CharacterId, parent.HierarchyDepth + 1, parent)
@@ -69,6 +80,7 @@ public sealed partial class LumenPlayer
                         Color = instance.Color,
                         BlendMode = instance.BlendMode,
                         ClipDepth = instance.ClipDepth,
+                        BornInJump = jumping ? _jump : 0,
                     };
                     parent.Children[depth] = instance = replacement;
                     applyPlacementFields(instance, placement, isNew: false);
@@ -210,8 +222,8 @@ public sealed partial class LumenPlayer
     // edge of the stage, a 9-sliced shape's corners and caps moved, not widened.
     private void appendInstance(
         DisplayInstance instance,
-        LumenMatrix parentTransform,
-        ColorState parentColor,
+        in LumenMatrix parentTransform,
+        in ColorState parentColor,
         LumenRenderBlend parentBlend,
         float interpolationFraction,
         ImmutableArray<LumenRenderQuad>.Builder quads,
@@ -287,8 +299,8 @@ public sealed partial class LumenPlayer
 
     private void appendInstanceDrawn(
         DisplayInstance instance,
-        LumenMatrix parentTransform,
-        ColorState parentColor,
+        in LumenMatrix parentTransform,
+        in ColorState parentColor,
         LumenRenderBlend parentBlend,
         float interpolationFraction,
         ImmutableArray<LumenRenderQuad>.Builder quads,
@@ -296,11 +308,13 @@ public sealed partial class LumenPlayer
     {
         if (instance.Removed || !instance.Visible || instance.HiddenByHost)
             return;
+        // An unmarked clip stands where it last did: most do, and need no interpolation.
+        var moved = interpolationFraction < 1 && (instance.Marks & ClipMarks.Moved) != 0;
         // A newly revealed or abruptly moved parent must show its children at the same tick.
         // Otherwise hidden child positions are interpolated under the parent's new opacity.
-        var childInterpolationFraction = interpolationFraction < 1 && isInterpolationCut(instance)
-            ? 1 : interpolationFraction;
-        var local = interpolate(instance, interpolationFraction);
+        var cut = moved && isInterpolationCut(instance);
+        var childInterpolationFraction = cut ? 1 : interpolationFraction;
+        var local = moved && !cut ? interpolate(instance, interpolationFraction) : new InterpolatedState(instance.Transform, instance.Color);
         var placement = AdjustClipPlacement?.Invoke(instance.Name, local.Transform) ?? local.Transform;
         var transform = placement.Then(parentTransform);
         if (instance.HostRenderScale != 1)
@@ -512,7 +526,7 @@ public sealed partial class LumenPlayer
         var masks = _masks[_maskLevel];
         var firstMask = masks.Entries.Count;
         var firstMaskQuad = masks.Quads.Count;
-        var children = instance.Children.Values;
+        var children = instance.Children;
         // The masks are pushed once for a run of siblings under the same masks, not once per child: each push and pop
         // draws the mask's whole shape into the stencil (a 14-card list behind one mask drew it 28 times a frame, ~6 ms
         // of GPU on an Adreno 505). Pushed holds the entries in force, popped when they change or the run ends.
@@ -521,7 +535,7 @@ public sealed partial class LumenPlayer
         // An index loop: drawing changes no children, and it allocates no enumerator.
         for (var childIndex = 0; childIndex < children.Count; childIndex++)
         {
-            var child = children[childIndex];
+            var child = children.At(childIndex);
             for (var index = masks.Entries.Count - 1; index >= firstMask; index--)
                 if (masks.Entries[index].End < child.Depth)
                     masks.Entries.RemoveAt(index);
@@ -655,14 +669,19 @@ public sealed partial class LumenPlayer
         }
     }
 
-    // The tree walks run every tick: only the branches marked for them (ClipMarks), by index loops (SortedList's enumerators are heap objects).
+    // Whether this failure is new, and its message worth writing: source and number are all the message depends on.
+    private bool firstFailure(string code, DisplayInstance instance, object source, int number = 0) =>
+        _failureKeys.Add((code, instance.CharacterId, instance.Frame, source, number));
+
+    // The tree walks run every tick: only the branches marked for them (ClipMarks), by index loops (SortedList's enumerators
+    // are heap objects, its Values an interface).
     private static void collectPlayingInstances(DisplayInstance instance, List<DisplayInstance> destination)
     {
         if (instance.Removed || (instance.Marks & ClipMarks.Animated) == 0)
             return;
         if (instance.Frame >= 0)
             destination.Add(instance);
-        var children = instance.Children.Values;
+        var children = instance.TickedChildren;
         for (var index = 0; index < children.Count; index++)
             collectPlayingInstances(children[index], destination);
     }
@@ -671,7 +690,7 @@ public sealed partial class LumenPlayer
     {
         if (instance.Removed || (instance.Marks & ClipMarks.Scripted) == 0)
             return;
-        var children = instance.Children.Values;
+        var children = instance.TickedChildren;
         for (var index = children.Count - 1; index >= 0; index--)
             collectInstancesPostOrder(children[index], destination);
         destination.Add(instance);
@@ -686,9 +705,9 @@ public sealed partial class LumenPlayer
         instance.PreviousTransform = instance.Transform;
         instance.PreviousMultiply = instance.Color.Multiply;
         instance.PreviousVisible = instance.Visible;
-        var children = instance.Children.Values;
+        var children = instance.Children;
         for (var index = 0; index < children.Count; index++)
-            snapshotInstances(children[index]);
+            snapshotInstances(children.At(index));
     }
 
     // A clip's children in depth order without SortedList's enumerator (a heap object per walk, per clip, per tick).
@@ -717,11 +736,6 @@ public sealed partial class LumenPlayer
 
     private static InterpolatedState interpolate(DisplayInstance instance, float fraction)
     {
-        if (fraction >= 1 || isInterpolationCut(instance))
-        {
-            return new InterpolatedState(instance.Transform, instance.Color);
-        }
-
         var previousTransform = instance.PreviousTransform!.Value;
         var previousMultiply = instance.PreviousMultiply!.Value;
         var currentTransform = instance.Transform;
@@ -845,7 +859,7 @@ public sealed partial class LumenPlayer
                     color.Multiply, color.Add, blend, MaskDepth: maskDepth) { Slice = (byte)(column + 1) });
     }
 
-    private static LumenRenderVertex transformVertex(LmbVertex vertex, LumenMatrix transform)
+    private static LumenRenderVertex transformVertex(in LmbVertex vertex, in LumenMatrix transform)
     {
         var position = transform.Transform(vertex.X, vertex.Y);
         return new LumenRenderVertex(position.X, position.Y, vertex.U, vertex.V);
@@ -991,6 +1005,9 @@ public sealed partial class LumenPlayer
     private sealed class ChildList(DisplayInstance owner) : SortedList<long, DisplayInstance>
     {
         public int Version;
+
+        /// <summary>The child at a place in the list (the indexer takes a depth).</summary>
+        public DisplayInstance At(int index) => GetValueAtIndex(index);
 
         public new DisplayInstance this[long depth]
         {

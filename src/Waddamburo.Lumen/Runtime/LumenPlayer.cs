@@ -25,6 +25,8 @@ public sealed partial class LumenPlayer : IAvm1Host
     private readonly List<LumenRuntimeDiagnostic> _diagnostics = [];
     // Reported diagnostics by (code, character, frame, detail): a tuple, so the per-frame check builds no string.
     private readonly HashSet<(string Code, uint Character, int Frame, string Detail)> _diagnosticKeys = [];
+    // Failures by what caused them, for messages that cost something to write and may come again every frame.
+    private readonly HashSet<(string Code, uint Character, int Frame, object Source, int Number)> _failureKeys = [];
     private readonly List<PendingFrameAction> _pendingActions = [];
     private readonly List<(DisplayInstance Instance, Avm1FunctionValue Class)> _pendingConstructions = [];
     private int _frameDepth;
@@ -214,9 +216,9 @@ public sealed partial class LumenPlayer : IAvm1Host
                 Frame = 0,
                 Playing = false,
             };
-            foreach (var action in timeline.Frames[0].OfKind(LmbCommandKind.DoAction))
+            foreach (var action in timeline.Frames[0])
             {
-                if (action.ActionIndex < (uint)_movie.Actions.Length)
+                if (action.Kind == LmbCommandKind.DoAction && action.ActionIndex < (uint)_movie.Actions.Length)
                 {
                     _ = executeAction(
                         package,
@@ -253,7 +255,10 @@ public sealed partial class LumenPlayer : IAvm1Host
 
         public static implicit operator Avm1Value(DisplayInstance? value) => value is null ? Avm1Value.Null : Avm1Value.Wrap(value);
 
-        public uint CharacterId { get; } = characterId;
+        public uint CharacterId { get; set; } = characterId;
+
+        /// <summary>The jump that made it (LumenPlayer._jump): until that ends, nothing has drawn or read it.</summary>
+        public int BornInJump { get; set; }
 
         public int HierarchyDepth { get; } = hierarchyDepth;
 
@@ -386,7 +391,32 @@ public sealed partial class LumenPlayer : IAvm1Host
         public void Mark(ClipMarks marks)
         {
             for (var clip = this; clip is not null && (clip.Marks & marks) != marks; clip = clip.Parent)
+            {
+                if ((marks & ~clip.Marks & ClipMarks.Ticked) != 0 && clip.Parent is { } parent)
+                    parent.Children.Version++;
                 clip.Marks |= marks;
+            }
+        }
+
+        // Its children with something to do every tick, in depth order: most are still pictures. A list made again only
+        // when the children, a removal or such a mark changed.
+        private List<DisplayInstance>? _ticked;
+        private int _tickedVersion = -1;
+
+        public List<DisplayInstance> TickedChildren
+        {
+            get
+            {
+                var children = Children;
+                if (_tickedVersion == children.Version && _ticked is not null)
+                    return _ticked;
+                (_ticked ??= []).Clear();
+                for (var index = 0; index < children.Count; index++)
+                    if (children.At(index) is { Removed: false } child && (child.Marks & ClipMarks.Ticked) != 0)
+                        _ticked.Add(child);
+                _tickedVersion = children.Version;
+                return _ticked;
+            }
         }
 
         public LumenMatrix? PreviousTransform { get; set; }
@@ -425,7 +455,8 @@ public sealed partial class LumenPlayer : IAvm1Host
         /// <summary>Its sprite's timeline once asked for (LumenPlayer.timelineOf).</summary>
         public SpriteTimeline? Timeline { get; set; }
 
-        public Dictionary<string, Avm1Value> Variables { get; } = new(StringComparer.Ordinal);
+        // Made when asked for: most instances are plain shapes no script sees.
+        public Dictionary<string, Avm1Value> Variables => field ??= new(StringComparer.Ordinal);
 
         public Avm1Object? ScriptPrototype { get; set; }
 
@@ -445,14 +476,63 @@ public sealed partial class LumenPlayer : IAvm1Host
 
         /// <summary>A class or an onEnterFrame of its own: it may have a handler to run each tick. Never cleared.</summary>
         Scripted = 4,
+
+        /// <summary>The marks of what a tick visits (DisplayInstance.TickedChildren).</summary>
+        Ticked = Animated | Scripted,
+    }
+
+    /// <summary>A frame's commands, where the movie holds them: a copy for each took as much memory as the movie's own.</summary>
+    private readonly record struct CommandRun(ImmutableArray<LmbTimelineCommand> All, int Start, int Count)
+    {
+        public ReadOnlySpan<LmbTimelineCommand> AsSpan() => All.AsSpan(Start, Count);
+
+        public ReadOnlySpan<LmbTimelineCommand>.Enumerator GetEnumerator() => AsSpan().GetEnumerator();
+
+        /// <summary>With the timeline's command at <paramref name="index"/> after these.</summary>
+        public CommandRun With(ImmutableArray<LmbTimelineCommand> timeline, int index) =>
+            Count == 0 ? new(timeline, index, 1)
+            : All == timeline && Start + Count == index ? this with { Count = Count + 1 }
+            : new([.. AsSpan(), timeline[index]], 0, Count + 1); // apart (a frame's label among them): an array of its own
     }
 
     private sealed record SpriteTimeline(
         uint CharacterId,
         string? ExportName,
-        ImmutableArray<ImmutableArray<LmbTimelineCommand>> Frames,
-        ImmutableDictionary<int, ImmutableArray<LmbTimelineCommand>> KeyFrames,
-        ImmutableDictionary<string, int> Labels);
+        ImmutableArray<CommandRun> Frames,
+        ImmutableDictionary<int, CommandRun> KeyFrames,
+        ImmutableDictionary<string, int> Labels)
+    {
+        /// <summary>
+        /// For each command, the first later frame (or its own) whose commands clear its depth or place something new
+        /// there: a jump past it need not run the command. <see cref="int.MaxValue"/>: none does.
+        /// </summary>
+        public int[][] GoneAt => field ??= goneAt(Frames);
+
+        private static int[][] goneAt(ImmutableArray<CommandRun> frames)
+        {
+            var result = new int[frames.Length][];
+            var next = new Dictionary<int, int>();
+            for (var frame = frames.Length - 1; frame >= 0; frame--)
+            {
+                var commands = frames[frame].AsSpan();
+                var gone = result[frame] = commands.Length == 0 ? [] : new int[commands.Length];
+                for (var index = commands.Length - 1; index >= 0; index--)
+                {
+                    ref readonly var command = ref commands[index];
+                    gone[index] = int.MaxValue;
+                    if (command.Kind == LmbCommandKind.RemoveObject)
+                        next[(int)(command.PackedDepth >> 16)] = frame;
+                    else if (command.Kind == LmbCommandKind.PlaceObject)
+                    {
+                        gone[index] = next.GetValueOrDefault(command.Depth, int.MaxValue);
+                        if (command.Mode == 1)
+                            next[command.Depth] = frame;
+                    }
+                }
+            }
+            return result;
+        }
+    }
 
     private readonly record struct InterpolatedState(LumenMatrix Transform, ColorState Color);
 
@@ -471,19 +551,19 @@ public sealed partial class LumenPlayer : IAvm1Host
     {
         public static ColorState Identity { get; } = new(LumenRenderColor.White, LumenRenderColor.Transparent);
 
-        public ColorState Then(ColorState parent) =>
+        public ColorState Then(in ColorState parent) =>
             new(
                 multiply(Multiply, parent.Multiply),
                 add(multiply(Add, parent.Multiply), parent.Add));
 
-        private static LumenRenderColor multiply(LumenRenderColor left, LumenRenderColor right) =>
+        private static LumenRenderColor multiply(in LumenRenderColor left, in LumenRenderColor right) =>
             new(
                 left.Red * right.Red,
                 left.Green * right.Green,
                 left.Blue * right.Blue,
                 left.Alpha * right.Alpha);
 
-        private static LumenRenderColor add(LumenRenderColor left, LumenRenderColor right) =>
+        private static LumenRenderColor add(in LumenRenderColor left, in LumenRenderColor right) =>
             new(
                 left.Red + right.Red,
                 left.Green + right.Green,

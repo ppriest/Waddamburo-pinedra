@@ -102,16 +102,14 @@ public sealed partial class LumenPlayer
         ImmutableArray<LmbString> strings)
     {
         var frameCount = checked((int)sprite.DeclaredFrameCount);
-        var builders = Enumerable.Range(0, frameCount)
-            .Select(_ => ImmutableArray.CreateBuilder<LmbTimelineCommand>())
-            .ToArray();
+        var frames = new CommandRun[frameCount];
         int? ordinaryFrame = null;
         int? keyFrame = null;
-        var keyBuilders = new Dictionary<int, ImmutableArray<LmbTimelineCommand>.Builder>();
+        var keyFrames = new Dictionary<int, CommandRun>();
         var labels = new Dictionary<string, int>(StringComparer.Ordinal);
-        foreach (var command in sprite.Timeline)
+        for (var index = 0; index < sprite.Timeline.Length; index++)
         {
-            switch (command)
+            switch (sprite.Timeline[index])
             {
                 case { Kind: LmbCommandKind.ShowFrame } show when show.Frame < (uint)frameCount:
                     ordinaryFrame = (int)show.Frame;
@@ -120,8 +118,7 @@ public sealed partial class LumenPlayer
                 case { Kind: LmbCommandKind.FrameKey } key when key.Frame < (uint)frameCount:
                     ordinaryFrame = null;
                     keyFrame = (int)key.Frame;
-                    if (!keyBuilders.ContainsKey(keyFrame.Value))
-                        keyBuilders.Add(keyFrame.Value, ImmutableArray.CreateBuilder<LmbTimelineCommand>());
+                    keyFrames.TryAdd(keyFrame.Value, default);
                     break;
                 case { Kind: LmbCommandKind.FrameLabel } label
                     when label.StringIndex < (uint)strings.Length
@@ -131,9 +128,9 @@ public sealed partial class LumenPlayer
                     break;
                 default:
                     if (ordinaryFrame is int frame)
-                        builders[frame].Add(command);
+                        frames[frame] = frames[frame].With(sprite.Timeline, index);
                     else if (keyFrame is int key)
-                        keyBuilders[key].Add(command);
+                        keyFrames[key] = keyFrames[key].With(sprite.Timeline, index);
                     break;
             }
         }
@@ -142,8 +139,8 @@ public sealed partial class LumenPlayer
             sprite.ExportStringIndex is uint exportIndex && exportIndex < strings.Length
                 ? strings[checked((int)exportIndex)].Value
                 : null,
-            builders.Select(builder => builder.ToImmutable()).ToImmutableArray(),
-            keyBuilders.ToImmutableDictionary(pair => pair.Key, pair => pair.Value.ToImmutable()),
+            System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(frames),
+            keyFrames.ToImmutableDictionary(),
             labels.ToImmutableDictionary(StringComparer.Ordinal));
     }
 
@@ -228,8 +225,9 @@ public sealed partial class LumenPlayer
         instance.Frame = -1;
         try
         {
+            var jump = targetFrame > 0 && beginJump(instance) ? targetFrame : -1;
             for (var frame = 0; frame <= targetFrame; frame++)
-                enterFrame(instance, frame, queueActions && frame == targetFrame);
+                enterFrame(instance, frame, queueActions && frame == targetFrame, jump);
         }
         finally
         {
@@ -249,7 +247,55 @@ public sealed partial class LumenPlayer
 
     private SpriteTimeline timelineOf(DisplayInstance instance) => instance.Timeline ??= _sprites[instance.CharacterId];
 
-    private void enterFrame(DisplayInstance instance, int frame, bool queueActions)
+    // A jump runs every frame it passes, but what one places and a later one takes away again is never seen: song_select's
+    // folders keep each genre's look at its own frame of 690, and built all those before it, clips within clips. Only
+    // while no constructor can run between the frames (drainConstructions), where a script could look.
+    private int _jump;
+
+    private bool beginJump(DisplayInstance instance)
+    {
+        var held = _frameDepth > 0 || _actionDepth > 0 || _constructing;
+        if (!held && (_pendingConstructions.Count > 0 || placesConstructed(timelineOf(instance))))
+            return false;
+        _jump++;
+        return true;
+    }
+
+    // Whether placing the character queues a class's constructor, its own or one of a clip on its first frame.
+    private readonly Dictionary<uint, bool> _constructs = [];
+
+    private bool constructs(uint characterId)
+    {
+        if (_classes.Count == 0 || !_sprites.TryGetValue(characterId, out var timeline))
+            return false;
+        if (_constructs.TryGetValue(characterId, out var known))
+            return known;
+        var found = timeline.ExportName is { } name && _classes.ContainsKey(name);
+        _constructs[characterId] = found;
+        if (!found && timeline.Frames.Length > 0)
+            foreach (ref readonly var command in timeline.Frames[0].AsSpan())
+                if (command.Kind == LmbCommandKind.PlaceObject && constructs(command.CharacterId))
+                    found = true;
+        return _constructs[characterId] = found;
+    }
+
+    private readonly Dictionary<uint, bool> _placesConstructed = [];
+
+    private bool placesConstructed(SpriteTimeline timeline)
+    {
+        if (_classes.Count == 0)
+            return false;
+        if (_placesConstructed.TryGetValue(timeline.CharacterId, out var known))
+            return known;
+        var found = false;
+        foreach (var frame in timeline.Frames)
+            foreach (ref readonly var command in frame.AsSpan())
+                found |= command.Kind == LmbCommandKind.PlaceObject && constructs(command.CharacterId);
+        return _placesConstructed[timeline.CharacterId] = found;
+    }
+
+    // jump: the frame a jump goes to, -1 for a frame entered in its turn.
+    private void enterFrame(DisplayInstance instance, int frame, bool queueActions, int jump = -1)
     {
         var timeline = timelineOf(instance);
         if ((uint)frame >= (uint)timeline.Frames.Length)
@@ -260,7 +306,7 @@ public sealed partial class LumenPlayer
         _frameDepth++;
         try
         {
-            applyCommands(instance, timeline.Frames[frame], queueActions);
+            applyCommands(instance, timeline.Frames[frame], queueActions, jump, jump < 0 ? null : timeline.GoneAt[frame]);
         }
         finally
         {
@@ -298,15 +344,21 @@ public sealed partial class LumenPlayer
 
     private void applyCommands(
         DisplayInstance instance,
-        ImmutableArray<LmbTimelineCommand> commands,
-        bool queueActions)
+        CommandRun commands,
+        bool queueActions,
+        int jump = -1,
+        int[]? goneAt = null)
     {
-        foreach (ref readonly var command in commands.AsSpan())
+        var all = commands.AsSpan();
+        for (var index = 0; index < all.Length; index++)
         {
+            ref readonly var command = ref all[index];
             switch (command.Kind)
             {
+                case LmbCommandKind.PlaceObject when goneAt is not null && goneAt[index] <= jump && passOver(instance, command):
+                    break;
                 case LmbCommandKind.PlaceObject:
-                    applyPlacement(instance, command, queueActions);
+                    applyPlacement(instance, command, queueActions, jumping: goneAt is not null);
                     break;
                 case LmbCommandKind.RemoveObject:
                     // From PackedDepth, the word the file carries: a command made `with { PackedDepth = ... }` (the movie editor's
@@ -323,6 +375,24 @@ public sealed partial class LumenPlayer
                     break;
             }
         }
+    }
+
+    // A placement a jump need not make: what it would show is gone by the jump's end.
+    private bool passOver(DisplayInstance parent, in LmbTimelineCommand placement)
+    {
+        var depth = TimelineDepthBase + placement.Depth;
+        if (constructs(placement.CharacterId)
+            || parent.Children.TryGetValue(depth, out var instance) && constructs(instance.CharacterId))
+            return false;
+        // The clip it would have taken over is gone with it: a later placement makes its own.
+        if (placement.Mode == 1 && parent.ReusableTimelineChildren is { } reusable
+            && reusable.TryGetValue(depth, out var taken)
+            && taken.CharacterId == placement.CharacterId && taken.PlacementId == placement.PlacementId)
+        {
+            reusable.Remove(depth);
+            taken.Removed = true;
+        }
+        return true;
     }
 
     private void enqueueCurrentFrameActions(DisplayInstance instance)

@@ -233,6 +233,13 @@ public sealed class AudioSpectrum
         }
     }
 
+    /// <summary>Silence at once: nothing reads the levels now, and whatever does next starts from none.</summary>
+    public void Clear()
+    {
+        Array.Clear(_bands);
+        (Bass, Energy) = (0f, 0f);
+    }
+
     /// <summary>Smoothly decays all bands and energy toward zero when no music is playing.</summary>
     public void Decay()
     {

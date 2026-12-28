@@ -106,8 +106,14 @@ internal sealed partial class GameShell
         // The beat of the song previewing now, for movies that move with it.
         var nowPlaying = Previews?.NowPlaying();
         var beat = nowPlaying is { } playing ? Previews!.Beats?.At(playing.Song, playing.Position) : null;
-        // Audio spectrum (FFT) for visualizers: updated once per tick from the mixer's current music output.
-        if (_spectrum is not null && Audio is not null && _spectrumTick != Tick)
+        // Audio spectrum (FFT) for visualizers: updated once per tick from the mixer's current music output, while a movie
+        // or a skin shader reads it.
+        var levels = Application.SkinShadersDrawn || _spectrum?.HighResolution == true;
+        for (var m = 0; m < movies.Count && !levels; m++)
+            levels = movies[m].ReadsMusic;
+        if (!levels && _spectrumTick != Tick)
+            _spectrum?.Clear();
+        else if (_spectrum is not null && Audio is not null && _spectrumTick != Tick)
         {
             _spectrumTick = Tick;
             // Skin shader audio only while one draws; the tick it stops sends silence once (HighResolution clears it).
@@ -169,28 +175,31 @@ internal sealed partial class GameShell
             movie.Publish("stage.width", LumenHostValue.FromNumber(Waddamburo.Lumen.Rendering.LumenStage.Width));
             movie.Publish("ui.scale", LumenHostValue.FromNumber(Math.Round(Waddamburo.Lumen.Rendering.LumenStage.UiScale, 3)));
             movie.Publish("notices.count", noticeCount);
-            movie.Publish("music.beat", beat is { } now ? LumenHostValue.FromNumber(now.Beat) : LumenHostValue.Undefined);
-            movie.Publish("music.bpm", beat is { } tempo ? LumenHostValue.FromNumber(tempo.Bpm) : LumenHostValue.Undefined);
-            movie.Publish("music.title", text(song?.Title));
-            movie.Publish("music.artist", text(song?.Artist));
-            movie.Publish("music.category", text(song?.Category));
-            movie.Publish("music.paused", LumenHostValue.FromBoolean(Jukebox?.Paused == true));
-            movie.Publish("music.fft.count", fftCount);
-            movie.Publish("music.energy", energy);
-            movie.Publish("music.bass", bass);
-            if (_spectrum is not null)
+            if (movie.ReadsMusic)
             {
-                var bands = _spectrum.Bands;
-                for (var b = 0; b < bands.Length; b++)
-                    movie.PublishItem("music.fft", b, LumenHostValue.FromNumber(Math.Round(bands[b], 3)));
+                movie.Publish("music.beat", beat is { } now ? LumenHostValue.FromNumber(now.Beat) : LumenHostValue.Undefined);
+                movie.Publish("music.bpm", beat is { } tempo ? LumenHostValue.FromNumber(tempo.Bpm) : LumenHostValue.Undefined);
+                movie.Publish("music.title", text(song?.Title));
+                movie.Publish("music.artist", text(song?.Artist));
+                movie.Publish("music.category", text(song?.Category));
+                movie.Publish("music.paused", LumenHostValue.FromBoolean(Jukebox?.Paused == true));
+                movie.Publish("music.fft.count", fftCount);
+                movie.Publish("music.energy", energy);
+                movie.Publish("music.bass", bass);
+                if (_spectrum is not null)
+                {
+                    var bands = _spectrum.Bands;
+                    for (var b = 0; b < bands.Length; b++)
+                        movie.PublishItem("music.fft", b, LumenHostValue.FromNumber(Math.Round(bands[b], 3)));
+                }
+                else
+                {
+                    for (var b = 0; b < AudioSpectrum.BandCount; b++)
+                        movie.PublishItem("music.fft", b, LumenHostValue.FromNumber(0));
+                }
+                movie.Publish("music.background", hasBackground);
+                movie.Publish("music.background.slot", backgroundSlot);
             }
-            else
-            {
-                for (var b = 0; b < AudioSpectrum.BandCount; b++)
-                    movie.PublishItem("music.fft", b, LumenHostValue.FromNumber(0));
-            }
-            movie.Publish("music.background", hasBackground);
-            movie.Publish("music.background.slot", backgroundSlot);
             if (shown == FlowScenes.Entry || shown == FlowScenes.SongSelect)
             {
                 movie.SetNativeFill("songBg", SongBackgroundService.CurrentSurface);

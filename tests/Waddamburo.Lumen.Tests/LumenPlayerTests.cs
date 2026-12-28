@@ -2239,6 +2239,42 @@ public sealed class LumenPlayerTests
         Assert.Single(player.CreateRenderSnapshot().Quads);
     }
 
+    // A jump leaves out what a later frame on its way takes away again: it must end as playing there does.
+    [Theory]
+    [InlineData(0, 4)]
+    [InlineData(0, 3)]
+    [InlineData(4, 1)]
+    [InlineData(3, 2)]
+    [InlineData(2, 0)]
+    public void AJumpEndsAsPlayingThereDoes(int from, int to)
+    {
+        var movie = createMovie();
+        var sprite = movie.Sprites.Single();
+        var placement = sprite.Timeline.OfKind(LmbCommandKind.PlaceObject).First();
+        LmbTimelineCommand at(int depth, uint id, ushort mode = 1, bool moved = false) => placement with
+        {
+            Depth = (ushort)depth, PlacementId = id, Mode = mode, PositionKind = moved ? (ushort)0 : (ushort)0x8000, PositionIndex = 0,
+        };
+        static LmbTimelineCommand clear(uint depth) => LmbTimelineCommand.RemoveObject(0, depth << 16, default);
+        movie = movie with { Sprites = [sprite with { Timeline = [
+            LmbTimelineCommand.ShowFrame(0, 3, default), at(0, 1), at(1, 2), at(5, 3),
+            LmbTimelineCommand.ShowFrame(1, 4, default), clear(1), at(1, 4, moved: true), at(5, 3, mode: 2, moved: true), at(2, 5),
+            LmbTimelineCommand.ShowFrame(2, 2, default), clear(1), clear(2),
+            LmbTimelineCommand.ShowFrame(3, 2, default), at(1, 6), at(0, 1, mode: 2, moved: true),
+            LmbTimelineCommand.ShowFrame(4, 3, default), clear(1), at(1, 7, moved: true), clear(5),
+        ], DeclaredFrameCount = 5 }] };
+        var jumped = new LumenPlayer(movie, 1280, 720);
+        Assert.True(jumped.TryGotoFrame("", from, play: false));
+        Assert.True(jumped.TryGotoFrame("", to, play: false));
+        var played = new LumenPlayer(movie, 1280, 720);
+        for (var frame = 0; frame < to; frame++)
+            played.Advance();
+        Assert.Equal(to, jumped.CurrentFrame);
+        Assert.Equal(to, played.CurrentFrame);
+        Assert.Equal(played.CreateRenderSnapshot().Quads.AsEnumerable(), jumped.CreateRenderSnapshot().Quads.AsEnumerable());
+        Assert.Equal(played.Diagnostics, jumped.Diagnostics);
+    }
+
     [Fact]
     public void ClipDepthMasksOnlyFollowingSiblingsAndSurvivesMoveAndSeek()
     {
