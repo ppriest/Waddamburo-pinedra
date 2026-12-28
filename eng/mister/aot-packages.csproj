@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- What build-app.ps1 compiles with, for dotnet restore to fetch: the ahead-of-time compiler for this PC, and .NET's
+       libraries for a native program on linux-arm. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RestorePackagesWithLockFile>false</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="runtime.win-x64.Microsoft.DotNet.ILCompiler" Version="[$(AotVersion)]" />
+    <PackageDownload Include="Microsoft.NETCore.App.Runtime.NativeAOT.linux-arm" Version="[$(AotVersion)]" />
+  </ItemGroup>
+</Project>

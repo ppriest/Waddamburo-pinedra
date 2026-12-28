@@ -1,8 +1,8 @@
 # MiSTer (Pinedra)
 
-The game runs on the MiSTer's ARM (DE10-Nano, `linux-arm`, self-contained) and draws through the Pinedra core's
-OpenGL 1.x driver (Pinedra SDK). `WADDAMBURO_RENDERER=pinedra` selects it (`GlRenderDevice`); the native libraries
-are built by `eng/mister/build-native.sh`.
+The game runs on the MiSTer's ARM (DE10-Nano, `linux-arm`), compiled ahead of time to one native program, and draws
+through the Pinedra core's OpenGL 1.x driver (Pinedra SDK). `WADDAMBURO_RENDERER=pinedra` selects it
+(`GlRenderDevice`). `eng/mister/build-app.ps1` builds the game, `eng/mister/build-native.sh` the native libraries.
 
 | Variable | Effect |
 | --- | --- |
@@ -26,7 +26,7 @@ The game is a standalone Pinedra port (Pinedra SDK, `docs/08-shipping.md`), in `
 
 | Path | What |
 | --- | --- |
-| `app/` | `dotnet publish src/Waddamburo.App -c Release -r linux-arm --self-contained -p:PublishReadyToRun=true`, the native libraries from `eng/mister/build-native.sh`, and Debian 12's `ld-linux-armhf.so.3` |
+| `app/` | `out/mister/app` from `eng/mister/build-app.ps1` (below), the native libraries from `eng/mister/build-native.sh`, and Debian 12's `ld-linux-armhf.so.3` |
 | `lib/` | Debian 12's glibc and the libraries the MiSTer lacks, and the SDK's `lib/` (its `libGL.so.1`) |
 | `core/Waddamburo.rbf` | A copy of the SDK's `core/Pinedra SDK.rbf`, from the same SDK as `lib/` |
 | `gl/half/` | The texture pack (below) |
@@ -50,7 +50,25 @@ section of `MiSTer.ini` applies to it. The launcher logs to `/tmp/pnd-launcher-*
 `usrdir/waddamburo/logs/latest.log`.
 
 Nothing is unpacked on the board: its ARM and SD card are slow at that. Copy the files in place with the card in a
-PC, or over the network, and copy only the files that changed. No script assembles `app/` and `lib/` yet.
+PC, or over the network, and copy only the files that changed. No script puts the native libraries into `app/`, or
+assembles `lib/`, yet.
+
+## The native program
+
+```powershell
+docker build -t waddamburo-mister eng/mister    # once
+./eng/mister/build-app.ps1
+```
+
+.NET's NativeAOT needs no compiler on the board. With the runtime's own, compiling took 112 s of processor time up to
+the first song, on the cores the game runs on. The .NET SDK does not offer this for 32-bit ARM, so the script runs the
+steps itself; `eng/mister/app.rsp` has the compiler's switches. The packages it needs come from nuget.org the first
+time.
+
+This runtime has no background collection on 32-bit ARM: a full collection stops every managed thread, for 0.4 to
+1.3 s. So large, short-lived data stays off the managed heap (`SampleMemory`, the textures put up as they are
+drawn), the setting that compacts the heap to save memory is off (`System.GC.ConserveMemory` in `app.rsp`), and a scene
+switch collects while the screen is covered.
 
 ## Don-chan
 

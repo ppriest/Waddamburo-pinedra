@@ -1,7 +1,7 @@
 #!/bin/sh
 # Starts Waddamburo on the Pinedra core. The Pinedra SDK's launcher.sh runs it when MiSTer loads the core under the
 # name Waddamburo (launcher.txt), and loads MiSTer's menu again when the game quits. The folder holds app/ (the
-# linux-arm publish and Debian 12's loader), lib/ (Debian 12's glibc and the SDK's lib/), core/, gl/ (the texture
+# game, a native program, and Debian 12's loader), lib/ (Debian 12's glibc and the SDK's lib/), core/, gl/ (the texture
 # pack) and usrdir/ (the game's data; its settings and logs go to usrdir/waddamburo). See docs/development/mister.md.
 D=$(cd "$(dirname "$0")" && pwd)
 # Yours: variables that replace the ones below, and arguments for the game (set -- --benchmark).
