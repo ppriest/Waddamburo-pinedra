@@ -1545,6 +1545,7 @@ public sealed class SkinScenesShippedTests
             list.scan("start");
             list.scanWait = 0;
             list.scanTick();
+            list.readSong(0);
             var wins = list.mCrowns[0];
             var frame = function(label) { this.label = label; };
             var clip = {gotoAndStop:frame, player0:{gotoAndStop:frame}, player1:{gotoAndStop:frame}};

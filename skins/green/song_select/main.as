@@ -2001,7 +2001,7 @@ class GreenListLogic {
     var root; var ls; var scanning; var scanNext; var scanWait; var scanThen; var rowCount;
     var hitter = 0;
     var mKind; var mReplace; var mExit; var mDepth; var mOpen; var mCount; var mStyle; var mLevels; var mCrowns;
-    var mBadges; var mSupport; var mRolls; var badgeTicks; var newRanks; var rankWait;
+    var mBadges; var mSupport; var mSongRead; var mRolls; var badgeTicks; var newRanks; var rankWait;
     var entries; var cur; var dir; var lib; var lastPos; var pending; var t; var nextStep;
     var dmy0; var home; var side0; var sideDone; var bgLabel; var bgFade; var detailFade;
     var hits; var inputTick; var timedOut; var autoWait;
@@ -2066,7 +2066,7 @@ class GreenListLogic {
         this.scanNext = 0;
         this.scanWait = 2; // the engine shows a change from its next publish
         this.mKind = []; this.mReplace = []; this.mExit = []; this.mDepth = []; this.mOpen = []; this.mCount = []; this.mStyle = []; this.mLevels = []; this.mCrowns = [];
-        this.mBadges = []; this.mSupport = []; this.mRolls = [];
+        this.mBadges = []; this.mSupport = []; this.mSongRead = []; this.mRolls = [];
         Wd.request("rows.window", 0, SCAN_ROWS);
     }
 
@@ -2095,16 +2095,7 @@ class GreenListLogic {
             this.mStyle[r] = Wd.get("row.style", r);
             this.mLevels[r] = Wd.get("row.levels", r);
             this.mRolls[r] = Wd.get("row.rolls", r) == true;
-            if (this.mKind[r] == "song" && !this.mRolls[r]) {
-                this.mBadges[r] = songBadges(r);
-                this.mSupport[r] = Wd.get("row.support", r);
-                for (var side = 0; side < 2; side++) {
-                    var wins = Wd.get("row.crowns", r, side + 1);
-                    if (wins == undefined) continue;
-                    if (this.mCrowns[r] == undefined) this.mCrowns[r] = [];
-                    this.mCrowns[r][side] = String(wins).split(",");
-                }
-            }
+            if (n > SCAN_ROWS) this.readSong(r); // its window is gone by the time its board shows
         }
         this.scanNext = end;
         if (end < n) {
@@ -2114,6 +2105,21 @@ class GreenListLogic {
         }
         this.rowCount = n;
         return true;
+    }
+
+    // What only a song's board shows (badges, support songs, crowns): read as its board first does, not for a whole
+    // folder in the tick that opens it.
+    function readSong(r) {
+        if (this.mSongRead[r] || this.mKind[r] != "song" || this.mRolls[r]) return;
+        this.mSongRead[r] = true;
+        this.mBadges[r] = songBadges(r);
+        this.mSupport[r] = Wd.get("row.support", r);
+        for (var side = 0; side < 2; side++) {
+            var wins = Wd.get("row.crowns", r, side + 1);
+            if (wins == undefined) continue;
+            if (this.mCrowns[r] == undefined) this.mCrowns[r] = [];
+            this.mCrowns[r][side] = String(wins).split(",");
+        }
     }
 
     // The boards the rows make: each top row (or, in an open library, each of its rows) a genre board, an open
@@ -2207,6 +2213,7 @@ class GreenListLogic {
             b._visible = true;
             var e = this.entry(i - CENTER);
             if (e.kind == "song") {
+                this.readSong(e.row);
                 e.crowns = this.mCrowns[e.row];
                 e.badges = this.mBadges[e.row];
             }
