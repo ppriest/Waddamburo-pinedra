@@ -9,7 +9,7 @@ internal sealed unsafe partial class GlRenderDevice
 {
     // Unpacked and waiting for a frame to take them, at most (one more may be over it).
     private const long MadeAhead = 4 << 20;
-    private static readonly TimeSpan LaterBudget = TimeSpan.FromMilliseconds(2);
+    private static readonly TimeSpan MovingBudget = TimeSpan.FromMilliseconds(2), StillBudget = TimeSpan.FromMilliseconds(12);
 
     internal enum LaterState { Waiting, Making, Made, Taken }
 
@@ -28,6 +28,8 @@ internal sealed unsafe partial class GlRenderDevice
     private Thread? _laterThread;
     private bool _laterStop;
     private int _laterCount, _madeInFrame;
+
+    public bool Still { get; set; }
 
     public RenderTextureId UploadRgba8Later(uint width, uint height, TexturePixels pixels)
     {
@@ -122,7 +124,7 @@ internal sealed unsafe partial class GlRenderDevice
                 while (later.State != LaterState.Made);
             defineLater(later.Texture);
         }
-        while (Stopwatch.GetElapsedTime(start) < LaterBudget);
+        while (Stopwatch.GetElapsedTime(start) < (Still ? StillBudget : MovingBudget));
     }
 
     private void defineLater(GlTexture texture)

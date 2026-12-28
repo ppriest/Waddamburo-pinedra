@@ -18,7 +18,7 @@ internal sealed partial class GameShell
         if (_libraries.MetadataCache is { } metadataCache)
             // Not during the attract demo: its notice shows there, and a held check stayed on screen the whole demo. A
             // scene that loads waits for the same disk.
-            metadataCache.Paused = Scenes.OnLane && !_gameplay.Demo || _presenter.LoadingAhead;
+            metadataCache.Paused = Scenes.OnLane && !_gameplay.Demo || _presenter.LoadingAhead || standsStill;
         Application.SongPlaying(Scenes.OnLane);
         if (_notices is not null)
             _notices.Toasts = Arcade.Notifications;

@@ -490,8 +490,9 @@ internal sealed partial class GameShell
     // The scene's movies and the overlays drawn with it advance one tick.
     private void advance(FlowScene scene, SdlKeyboardSnapshot keys)
     {
-        scene.Advance(LumenInputAdapter.CreateSnapshot(keys,
-            Scenes.OnLane ? LumenInputMode.PresentationOnly : LumenInputMode.AuthoredControls));
+        if (!standsStill)
+            scene.Advance(LumenInputAdapter.CreateSnapshot(keys,
+                Scenes.OnLane ? LumenInputMode.PresentationOnly : LumenInputMode.AuthoredControls));
         Overlay.Advance();
         // Diagnostic: WADDAMBURO_DUMP_TREE=<tick> prints the active scene's display lists.
         if (_dumpTreeTick == Tick)

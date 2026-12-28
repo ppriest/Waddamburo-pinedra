@@ -177,6 +177,10 @@ internal sealed partial class GameShell
             _presenter.Textures, "Players", ResolveSurfaceFunc).Quads;
     }
 
+    // Song Select stands still under the closed rainbow: its processor time goes to loading the song's scene.
+    private bool standsStill => _gameplay.Rainbow.State == RainbowTransitionState.Covered && Active.Id == FlowScenes.SongSelect;
+    private LumenRenderSnapshot? _standing;
+
     private RenderFrame createFrame(double interpolationFraction)
     {
         // Packages loaded from now on draw their SVGs for the window's size (the stage is 720 units tall).
@@ -208,13 +212,16 @@ internal sealed partial class GameShell
         }
         Titles.UploadCompleted();
         _songBackgrounds.UploadCompleted();
-        var still = _gameplay.Rainbow.State == RainbowTransitionState.Covered;
+        var still = Application.Still = _gameplay.Rainbow.State == RainbowTransitionState.Covered;
         // The screens ahead load where it cannot be seen or heard: not during a song, not while a transition moves.
         _presenter.UploadAhead(still, warm: !Scenes.OnLane && !Scenes.FadePending && (still || !Overlay.IsShown) && !_attract.PreparingMovie);
         SceneTextures.Upscaler?.Apply(Application);
         if (DonRenderer is not null)
             DonRenderer.Interpolation = interpolation;
-        var scene = flowOf(Active.Id).CreateSnapshot(interpolation);
+        var scene = !standsStill ? flowOf(Active.Id).CreateSnapshot(interpolation)
+            : _standing ??= flowOf(Active.Id).CreateSnapshot(interpolation).Detached();
+        if (!standsStill)
+            _standing = null;
         if (LumenPlayer.Inspect)
             _inspected = scene.Detached(); // read at a click, frames later
         // The scene's quads go straight into the reused frame list (no frame of their own).

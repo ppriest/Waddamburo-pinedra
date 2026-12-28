@@ -21,6 +21,9 @@ public sealed unsafe partial class SdlApplication
         return _renderer!.UploadRgba8Later(width, height, pixels);
     }
 
+    /// <summary>Nothing moves on screen: a frame may spend longer on <see cref="UploadRgba8Later"/>'s textures.</summary>
+    public bool Still { set => _renderer!.Still = value; }
+
     /// <summary>Whether BC7 textures can be drawn (natively, or decoded by bgfx).</summary>
     public bool SupportsBc7 => _renderer?.SupportsBc7 ?? false;
 

@@ -25,6 +25,9 @@ internal interface IRenderDevice : IDisposable
         return UploadRgba8(width, height, made);
     }
 
+    /// <summary>Nothing moves on screen: a frame may spend longer on <see cref="UploadRgba8Later"/>'s textures.</summary>
+    bool Still { get => false; set { } }
+
     /// <summary>Replaces the pixels of an owned texture of the same size (streamed video frames).</summary>
     void UpdateRgba8(RenderTextureId id, uint width, uint height, ReadOnlySpan<byte> pixels);
 
