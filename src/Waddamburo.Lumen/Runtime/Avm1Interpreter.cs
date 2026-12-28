@@ -237,18 +237,12 @@ internal static class Avm1Interpreter
         var codeFacts = facts(code);
         if (!codeFacts.Supported)
             return Avm1ExecutionStatus.Unsupported;
-        var targets = codeFacts.Targets;
-        var pushTable = codeFacts.Pushes ??= pushes(code, strings);
-
-        // The instructions are in offset order: the next one is usually the following entry, a jump binary-searches
-        // (a dictionary built per call cost more than the script itself).
+        var (steps, index) = codeFacts.Program ??= program(code, strings);
         var instructions = code.Instructions;
-        var index = 0;
         var pool = Avm1ScratchPool.Current;
         using var stackLease = pool.RentStack();
         var stack = stackLease.Stack;
         var playing = initialPlaying;
-        var pc = code.Offset;
         // The whole call chain shares one budget (an action alone stops at MaxInstructionsPerAction, but a loop calling a
         // looping function multiplies them): spent, every action and call below refuses to start.
         if (pool.Depth == 0)
@@ -261,23 +255,10 @@ internal static class Avm1Interpreter
         {
         for (; remaining > 0; remaining--)
         {
-            if (pc == code.Offset + code.Length)
-            {
-                resultingPlaying = playing;
-                return Avm1ExecutionStatus.Success;
-            }
-            if (index >= instructions.Length || instructions[index].Offset != pc)
-            {
-                index = findInstruction(instructions, pc);
-                if (index < 0)
-                    return Avm1ExecutionStatus.InvalidControlFlow;
-            }
-            ref readonly var instruction = ref instructions.ItemRef(index);
-
-            var next = checked(pc + instruction.Length);
-            context.InstructionOffset = pc;
+            ref readonly var step = ref steps[index];
+            var next = step.Next;
             Avm1Value left, right;
-            switch (instruction.Opcode)
+            switch (step.Opcode)
             {
                 case 0x00: // End
                     resultingPlaying = playing;
@@ -416,7 +397,7 @@ internal static class Avm1Interpreter
                         methodTarget,
                         resolvedMethodName,
                         methodArguments,
-                        instruction.Offset);
+                        instructions[index].Offset);
                     pool.ReleaseArguments(methodArguments);
                     if (!tryPush(stack, methodCall.Found ? methodCall.Value : Avm1Value.Undefined, limits.MaxStackValues))
                         return Avm1ExecutionStatus.StackLimit;
@@ -447,7 +428,7 @@ internal static class Avm1Interpreter
                     stack.Add(val(lessThan(right, left)));
                     break;
                 case 0x96: // Push
-                    foreach (var item in pushTable[index]!)
+                    foreach (ref readonly var item in step.Values.AsSpan())
                     {
                         if (stack.Count >= limits.MaxStackValues)
                             return Avm1ExecutionStatus.StackLimit;
@@ -462,47 +443,35 @@ internal static class Avm1Interpreter
                 case 0x87: // StoreRegister
                     if (!tryPeek(stack, out var registerValue))
                         return Avm1ExecutionStatus.StackUnderflow;
-                    var register = ((Avm1RegisterOperand)instruction.Operand!).Register;
-                    if (register >= registers.Length)
+                    if ((uint)step.Argument >= (uint)registers.Length)
                         return Avm1ExecutionStatus.RegisterLimit;
-                    registers[register] = registerValue;
+                    registers[step.Argument] = registerValue;
                     break;
                 case 0x99: // Jump
-                    next = ((Avm1BranchOperand)instruction.Operand!).Target;
-                    if (targets[index] >= 0)
-                    {
-                        pc = next;
-                        index = targets[index];
-                        continue;
-                    }
+                    next = step.Argument;
                     break;
                 case 0x9D: // If
                     if (!tryPop(stack, out var branchCondition))
                         return Avm1ExecutionStatus.StackUnderflow;
                     if (toBoolean(branchCondition))
-                    {
-                        next = ((Avm1BranchOperand)instruction.Operand!).Target;
-                        if (targets[index] >= 0)
-                        {
-                            pc = next;
-                            index = targets[index];
-                            continue;
-                        }
-                    }
+                        next = step.Argument;
                     break;
+                case Step.Nowhere:
+                    return Avm1ExecutionStatus.InvalidControlFlow;
                 default:
-                    var coldStatus = executeCold(in instruction, stack, context, strings, limits, playing);
+                    var coldStatus = executeCold(in instructions.ItemRef(index), stack, context, strings, limits, playing);
                     if (coldStatus != Avm1ExecutionStatus.Success)
                         return coldStatus;
                     break;
             }
-            pc = next;
-            index++;
+            index = next;
         }
         return Avm1ExecutionStatus.InstructionLimit;
         }
         finally
         {
+            if (index < instructions.Length)
+                context.InstructionOffset = instructions[index].Offset; // for a report: where it stopped
             pool.Depth--;
             pool.Spent += limits.MaxInstructionsPerAction - remaining;
             if (pool.Depth == 0 && pool.Spent > limits.MaxInstructionsPerEntry)
@@ -745,41 +714,76 @@ internal static class Avm1Interpreter
 
     // What every execution of a code block would otherwise work out again: whether it runs, and the registers it
     // can reference (StoreRegister, register pushes), so the register file is that small.
-    // Targets: for each instruction, the index of its branch target (Jump, If), or -1 when it has none or it lies outside.
-    private sealed record CodeFacts(bool Supported, int Registers, int[] Targets)
+    private sealed record CodeFacts(bool Supported, int Registers)
     {
-        // Each Push's values, made once (the block's movie has one string table): a constant is its value, a register
-        // read its register (Register >= 0), an invalid one Register -2. Null for other instructions.
-        public PushItem[]?[]? Pushes;
+        /// <summary>Made once, by the first run: the block's movie has one string table.</summary>
+        public CodeProgram? Program;
     }
 
+    private sealed record CodeProgram(Step[] Steps, int Start);
+
+    /// <summary>
+    /// An instruction as the loop runs it, its ways on settled: the steps after it and at its branch's target. After the
+    /// last one come an End, for running off the block's end, and <see cref="Nowhere"/>, for a way that leads to no
+    /// instruction.
+    /// </summary>
+    /// <param name="Opcode">The instruction's.</param>
+    /// <param name="Next">The step after it.</param>
+    /// <param name="Argument">Jump, If: the step at the target. StoreRegister: the register.</param>
+    /// <param name="Values">Push: what it pushes.</param>
+    private readonly record struct Step(byte Opcode, int Next, int Argument, PushItem[]? Values)
+    {
+        public const byte Nowhere = 0xFF;
+    }
+
+    /// <summary>A constant is its value (Register -1), a register read its register, an invalid one Register -2.</summary>
     private readonly record struct PushItem(Avm1Value Value, int Register);
 
-    private static PushItem[]?[] pushes(Avm1CodeBlock code, ImmutableArray<LmbString> strings)
+    private static CodeProgram program(Avm1CodeBlock code, ImmutableArray<LmbString> strings)
     {
-        var all = new PushItem[]?[code.Instructions.Length];
-        for (var index = 0; index < all.Length; index++)
+        var instructions = code.Instructions;
+        var end = instructions.Length;
+        var steps = new Step[end + 2];
+        for (var index = 0; index < end; index++)
         {
-            if (code.Instructions[index].Operand is not Avm1PushOperand push)
-                continue;
-            var items = new PushItem[push.Values.Length];
-            for (var item = 0; item < items.Length; item++)
-            {
-                var value = push.Values[item];
-                items[item] = value.Type switch
+            ref readonly var instruction = ref instructions.ItemRef(index);
+            steps[index] = new Step(
+                instruction.Opcode,
+                at(checked(instruction.Offset + instruction.Length)),
+                instruction.Operand switch
                 {
-                    0 or 8 or 9 when value.StringIndex < strings.Length => new(strings[value.StringIndex].Value, -1),
-                    1 or 6 or 7 => new(value.Number, -1),
-                    2 => new(Avm1Value.Null, -1),
-                    3 => new(Avm1Value.Undefined, -1),
-                    5 => new(value.Boolean, -1),
-                    4 => new(default, value.Register),
-                    _ => new(default, -2),
-                };
-            }
-            all[index] = items;
+                    Avm1BranchOperand branch => at(branch.Target),
+                    Avm1RegisterOperand store => store.Register,
+                    _ => 0,
+                },
+                instruction.Operand is Avm1PushOperand push ? pushed(push, strings) : null);
         }
-        return all;
+        steps[end] = new Step(0x00, end, 0, null);
+        steps[end + 1] = new Step(Step.Nowhere, end + 1, 0, null);
+        return new CodeProgram(steps, at(code.Offset));
+
+        int at(int offset) => offset == code.Offset + code.Length ? end
+            : findInstruction(instructions, offset) is >= 0 and var found ? found : end + 1;
+    }
+
+    private static PushItem[] pushed(Avm1PushOperand push, ImmutableArray<LmbString> strings)
+    {
+        var items = new PushItem[push.Values.Length];
+        for (var item = 0; item < items.Length; item++)
+        {
+            var value = push.Values[item];
+            items[item] = value.Type switch
+            {
+                0 or 8 or 9 when value.StringIndex < strings.Length => new(strings[value.StringIndex].Value, -1),
+                1 or 6 or 7 => new(value.Number, -1),
+                2 => new(Avm1Value.Null, -1),
+                3 => new(Avm1Value.Undefined, -1),
+                5 => new(value.Boolean, -1),
+                4 => new(default, value.Register),
+                _ => new(default, -2),
+            };
+        }
+        return items;
     }
 
     private static CodeFacts facts(Avm1CodeBlock code) =>
@@ -797,14 +801,9 @@ internal static class Avm1Interpreter
                     if (value.Type == 4)
                         registers = Math.Max(registers, value.Register + 1);
         }
-        var targets = new int[code.Instructions.Length];
-        for (var index = 0; index < targets.Length; index++)
-            targets[index] = code.Instructions[index].Operand is Avm1BranchOperand branch
-                ? findInstruction(code.Instructions, branch.Target) : -1;
         return new CodeFacts(
             code.Instructions.Any(instruction => instruction.Opcode == 0x00) && code.Instructions.All(isSupportedInstruction),
-            registers,
-            targets);
+            registers);
     }
 
     private static bool isSupportedInstruction(Avm1Instruction instruction) =>
