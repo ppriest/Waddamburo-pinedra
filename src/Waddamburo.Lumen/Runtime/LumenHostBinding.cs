@@ -90,13 +90,13 @@ public sealed class LumenHostObject
 /// <summary>Registration surface scoped to one Lumen player.</summary>
 public sealed class LumenHostContext
 {
-    private readonly Dictionary<string, Avm1Value> _globals;
+    private readonly NameTable<Avm1Value> _globals;
     private readonly Avm1Object _externalInterface;
     private readonly Func<string, double, string?>? _numericVariableResolver;
     private bool _externalInterfaceCallRegistered;
 
     internal LumenHostContext(
-        Dictionary<string, Avm1Value> globals,
+        NameTable<Avm1Value> globals,
         Avm1Object externalInterface,
         Func<string, double, string?>? numericVariableResolver = null)
     {

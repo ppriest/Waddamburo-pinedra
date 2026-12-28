@@ -34,7 +34,7 @@ public sealed partial class LumenPlayer : IAvm1Host
     private bool _constructing;
     // Clips a goto creates on the frames it passes through (their scripts are not queued there).
     private List<DisplayInstance>? _gotoBorn;
-    private readonly Dictionary<string, Avm1Value> _globals = new(StringComparer.Ordinal);
+    private readonly NameTable<Avm1Value> _globals = new();
     // The globals table as a script sees it (_global), made once.
     private Avm1Value GlobalsValue => Avm1Value.Wrap(_globals);
     private readonly Dictionary<string, Avm1FunctionValue> _classes = new(StringComparer.Ordinal);
@@ -431,23 +431,25 @@ public sealed partial class LumenPlayer : IAvm1Host
 
         // The first live child of each name, in depth order: every member read on a clip asks it (a variable read
         // misses it), so it is a map rebuilt only when the children, a name or a removal changed.
-        private Dictionary<string, DisplayInstance>? _childNames;
+        private NameTable<DisplayInstance>? _childNames;
         private int _childNamesVersion = -1;
 
-        public DisplayInstance? ChildNamed(string name)
+        public DisplayInstance? ChildNamed(string name) => ChildNamed(name, NameHash.Of(name));
+
+        public DisplayInstance? ChildNamed(string name, uint hashed)
         {
             if (Children.Count == 0)
                 return null;
             if (_childNamesVersion != Children.Version || _childNames is null)
             {
-                (_childNames ??= new(StringComparer.Ordinal)).Clear();
+                (_childNames ??= new()).Clear();
                 var values = Children.Values;
                 for (var index = 0; index < values.Count; index++)
                     if (values[index] is { Removed: false } child)
                         _childNames.TryAdd(child.Name, child);
                 _childNamesVersion = Children.Version;
             }
-            return _childNames.GetValueOrDefault(name);
+            return _childNames.TryGetValue(name, hashed, out var named) ? named : null;
         }
 
         public Dictionary<long, DisplayInstance>? ReusableTimelineChildren { get; set; }
@@ -456,7 +458,7 @@ public sealed partial class LumenPlayer : IAvm1Host
         public SpriteTimeline? Timeline { get; set; }
 
         // Made when asked for: most instances are plain shapes no script sees.
-        public Dictionary<string, Avm1Value> Variables => field ??= new(StringComparer.Ordinal);
+        public NameTable<Avm1Value> Variables => field ??= new();
 
         public Avm1Object? ScriptPrototype { get; set; }
 

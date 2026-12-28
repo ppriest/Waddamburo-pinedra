@@ -104,15 +104,18 @@ internal class Avm1Object(int capacity = 0) : IAvm1Identity
 {
     public int AvmId { get; } = Avm1Ids.Next();
 
-    public Dictionary<string, Avm1Value> Properties { get; } = new(capacity, StringComparer.Ordinal);
+    public NameTable<Avm1Value> Properties { get; } = new(capacity);
 
     public Avm1Object? Prototype { get; set; }
 
-    public Avm1Lookup GetProperty(string name)
+    public Avm1Lookup GetProperty(string name) => GetProperty(name, NameHash.Of(name));
+
+    public Avm1Lookup GetProperty(string name, uint hashed)
     {
-        if (Properties.TryGetValue(name, out var value))
-            return new Avm1Lookup(true, value);
-        return Prototype?.GetProperty(name) ?? default;
+        for (var level = this; level is not null; level = level.Prototype)
+            if (level.Properties.TryGetValue(name, hashed, out var value))
+                return new Avm1Lookup(true, value);
+        return default;
     }
 }
 

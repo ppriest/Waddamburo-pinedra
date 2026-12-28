@@ -10,4 +10,8 @@
     <ProjectReference Include="../Waddamburo.Formats/Waddamburo.Formats.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="Waddamburo.Lumen.Tests" />
+  </ItemGroup>
+
 </Project>

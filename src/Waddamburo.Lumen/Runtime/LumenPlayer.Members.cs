@@ -417,11 +417,12 @@ public sealed partial class LumenPlayer
         if (target is DisplayInstance instance)
         {
             // Every member read on a clip checks its children first.
-            if (instance.ChildNamed(name) is { } child)
+            var hashed = NameHash.Of(name);
+            if (instance.ChildNamed(name, hashed) is { } child)
                 return new Avm1Lookup(true, child);
-            if (instance.Variables.TryGetValue(name, out var value))
+            if (instance.Variables.TryGetValue(name, hashed, out var value))
                 return new Avm1Lookup(true, value);
-            if (instance.ScriptPrototype?.GetProperty(name) is { Found: true } inherited)
+            if (instance.ScriptPrototype?.GetProperty(name, hashed) is { Found: true } inherited)
                 return inherited;
             // A property this action wrote reads back as written (not as the clip stores it: float, decomposed matrix).
             if (instance.Written is { } written && written.TryGetValue(name, out var mine) && mine.Action == _action)
@@ -466,7 +467,7 @@ public sealed partial class LumenPlayer
             return name == "__proto__"
                 ? new Avm1Lookup(avmObject.Prototype is not null, avmObject.Prototype)
                 : avmObject.GetProperty(name);
-        if (target is Dictionary<string, Avm1Value> dictionary && dictionary.TryGetValue(name, out var member))
+        if (target is NameTable<Avm1Value> dictionary && dictionary.TryGetValue(name, out var member))
             return new Avm1Lookup(true, member);
         return default;
     }
@@ -591,7 +592,7 @@ public sealed partial class LumenPlayer
             }
             return;
         }
-        if (target is Dictionary<string, Avm1Value> dictionary)
+        if (target is NameTable<Avm1Value> dictionary)
             dictionary[name] = value;
     }
 
@@ -850,7 +851,7 @@ public sealed partial class LumenPlayer
         Avm1FunctionValue => "a function",
         Avm1ArrayObject => "an array",
         Avm1Object => "an object",
-        Dictionary<string, Avm1Value> => "a global object",
+        NameTable<Avm1Value> => "a global object",
         bool => "a boolean",
         double => "a number",
         string => "a string",

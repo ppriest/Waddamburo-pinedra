@@ -131,7 +131,7 @@ public sealed partial class LumenPlayer
             null => "null",
             LumenHostValue value => describe(value),
             DisplayInstance => "clip",
-            Avm1Object or Dictionary<string, Avm1Value> => "object",
+            Avm1Object or NameTable<Avm1Value> => "object",
             _ => Convert.ToString(result, CultureInfo.InvariantCulture) ?? "",
         };
         if (!(_edgeResults ??= new(StringComparer.Ordinal)).TryGetValue(what, out var last) || last != text)
@@ -695,7 +695,7 @@ public sealed partial class LumenPlayer
                 DisplayInstance instance => instance.Variables.TryGetValue(part, out var own) && !own.IsNull ? own.Boxed : childNamed(instance, part),
                 Avm1ArrayObject array => array.GetIndexedProperty(part) is { Found: true } element ? element.Value.Boxed : null,
                 Avm1Object script => script.Properties.TryGetValue(part, out var property) ? property.Boxed : null,
-                Dictionary<string, Avm1Value> globals => globals.TryGetValue(part, out var fromGlobals) ? fromGlobals.Boxed : null,
+                NameTable<Avm1Value> globals => globals.TryGetValue(part, out var fromGlobals) ? fromGlobals.Boxed : null,
                 _ => null,
             };
             if (value is null) return null;
@@ -728,7 +728,7 @@ public sealed partial class LumenPlayer
             case Avm1Object script:
                 script.Properties[name] = written;
                 return true;
-            case Dictionary<string, Avm1Value> globals:
+            case NameTable<Avm1Value> globals:
                 globals[name] = written;
                 return true;
             default:
