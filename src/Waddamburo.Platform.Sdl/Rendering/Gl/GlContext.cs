@@ -16,6 +16,9 @@ internal abstract class GlContext : IDisposable
 
     public abstract void SwapInterval(int interval);
 
+    /// <summary>With a swap interval of 1, every frame is shown, in order, for one refresh of the screen.</summary>
+    public virtual bool KeepsOrder => false;
+
     public abstract void Swap();
 
     public abstract void Dispose();
@@ -103,6 +106,8 @@ internal sealed unsafe class PinedraGlContext : GlContext
     public override (uint Width, uint Height) FramebufferSize() => (_width, _height);
 
     public override void SwapInterval(int interval) => _swapInterval(interval);
+
+    public override bool KeepsOrder => true;
 
     public override void Swap() => _swap();
 

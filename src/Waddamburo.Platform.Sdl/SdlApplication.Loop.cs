@@ -19,6 +19,14 @@ public sealed unsafe partial class SdlApplication
     /// </summary>
     public void DiscardElapsed() => _discardElapsed = true;
 
+    private long _frameDue; // Stopwatch; 0: when it started
+
+    /// <summary>
+    /// How long ago the frame being made was due on the screen's even beat (<see cref="FramePacer"/>); negative: it is
+    /// early. What moves with a clock is drawn where it was then. Zero where frames have no such beat.
+    /// </summary>
+    public TimeSpan SinceFrameDue => _frameDue == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(_frameDue);
+
     /// <summary>Ends the running loop after the current frame; callable from any thread.</summary>
     public void RequestQuit() => _quitRequested = true;
     /// <summary>Optional close guard. False keeps the window open for an unsaved-changes dialog.</summary>
@@ -174,6 +182,8 @@ public sealed unsafe partial class SdlApplication
         var droppedTicks = 0;
         var clock = new FixedStepAccumulator();
         var previousTimestamp = Stopwatch.GetTimestamp();
+        var pacer = new FramePacer(refreshInterval());
+        var previousDue = previousTimestamp;
         var running = true;
         var pendingPresses = new List<SdlKeyPress>();
         void press(SdlInput input, ulong timestamp)
@@ -601,6 +611,12 @@ public sealed unsafe partial class SdlApplication
             // Event pumping, frame pacing and the hitch log itself: what no other part of the frame line covers.
             var betweenFrames = previousFrameEnd == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(previousFrameEnd, timestamp);
             previousTimestamp = timestamp;
+            // The movies' and the notes' time: the screen's beat where the screen has one.
+            var paced = !OneTickPerFrame && _renderer!.ShowsEveryFrame && !DiagnosticSwitches.UnevenFrames;
+            _frameDue = paced ? pacer.Start(timestamp) : 0;
+            var due = paced ? _frameDue : timestamp;
+            var moved = OneTickPerFrame ? elapsed : Stopwatch.GetElapsedTime(Math.Min(previousDue, due), due);
+            previousDue = due;
             // A frame that can cost a screen refresh (the note lane visibly jumps): longer than the refresh interval
             // when uncapped, 1.5 intervals with vsync (its frames are one interval give or take).
             var hitchAt = Recorder is not null || hitchTrace ? refreshInterval() * (_display?.Vsync == true ? 1.5 : 1) : TimeSpan.MaxValue;
@@ -625,7 +641,7 @@ public sealed unsafe partial class SdlApplication
             var inputTime = performanceActive ? Stopwatch.GetElapsedTime(inputStart) : TimeSpan.Zero;
             delivered = updateFrame is not null;
             var updateStart = Stopwatch.GetTimestamp();
-            var update = clock.AddElapsed(elapsed, tickAction, remainingTicks);
+            var update = clock.AddElapsed(moved, tickAction, remainingTicks);
             if (delivered)
                 pendingPresses.Clear();
             simulationTicks += update.ExecutedTicks;
@@ -648,7 +664,8 @@ public sealed unsafe partial class SdlApplication
             if (_discardElapsed)
             {
                 _discardElapsed = false;
-                previousTimestamp = Stopwatch.GetTimestamp();
+                previousDue = previousTimestamp = Stopwatch.GetTimestamp();
+                pacer.Restart();
             }
             // Diagnostic: WADDAMBURO_HITCH_TRACE=1 reports which part of a slow frame took the time.
             var updateTime = Stopwatch.GetElapsedTime(updateStart, renderStart);

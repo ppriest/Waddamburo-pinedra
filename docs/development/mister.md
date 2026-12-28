@@ -62,6 +62,14 @@ Nijiiro's Don needs shaders and is not drawn.
 
 `native/mister/tests/don_test.c` tests the posing without the device.
 
+## Even steps
+
+Pinedra shows every picture for one refresh, in order. The frames themselves start up to 6 ms early or late, and notes
+placed by the clock at that moment moved unevenly between pictures that were shown evenly. `FramePacer` places them by
+the refresh their picture is for, and follows the clock slowly. Over 45 s of a song their step from picture to picture
+varied by 0.3 ms (standard deviation) instead of 2.2 ms. Judgement does not use it: hits carry their own time.
+`WADDAMBURO_UNEVEN_FRAMES=1` turns it off.
+
 ## Sound
 
 SDL3 has no driver for the MiSTer's sound, so `MrAudioOutput` plays through a small native library (`native/mister`)

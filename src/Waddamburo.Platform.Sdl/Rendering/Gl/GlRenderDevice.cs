@@ -247,8 +247,14 @@ internal sealed unsafe partial class GlRenderDevice : IRenderDevice
     /// <summary>Not used: the framebuffer is already the small one (Pinedra's size).</summary>
     public int RenderHeight { get; set; }
 
-    public void SetVsync(bool vsync) =>
-        _context.SwapInterval(vsync && Environment.GetEnvironmentVariable("WADDAMBURO_PRESENT_MODE") is not ("immediate" or "mailbox") ? 1 : 0);
+    public void SetVsync(bool vsync)
+    {
+        vsync &= Environment.GetEnvironmentVariable("WADDAMBURO_PRESENT_MODE") is not ("immediate" or "mailbox");
+        _context.SwapInterval(vsync ? 1 : 0);
+        ShowsEveryFrame = vsync && _context.KeepsOrder;
+    }
+
+    public bool ShowsEveryFrame { get; private set; }
 
     public RenderCapture? Present(RenderFrame frame, bool capture = false)
     {

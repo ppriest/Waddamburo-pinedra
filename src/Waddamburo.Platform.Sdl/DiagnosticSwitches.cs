@@ -16,6 +16,9 @@ internal static class DiagnosticSwitches
 
     public static bool HitchTrace => Environment.GetEnvironmentVariable("WADDAMBURO_HITCH_TRACE") == "1";
 
+    /// <summary>WADDAMBURO_UNEVEN_FRAMES=1: what moves is placed by when a frame starts, not by the screen's beat (comparisons).</summary>
+    public static bool UnevenFrames { get; } = Environment.GetEnvironmentVariable("WADDAMBURO_UNEVEN_FRAMES") == "1";
+
     /// <summary>WADDAMBURO_PRESENT_MODE: immediate or mailbox: the swap chain's present mode.</summary>
     public static string? PresentMode => Environment.GetEnvironmentVariable("WADDAMBURO_PRESENT_MODE");
 

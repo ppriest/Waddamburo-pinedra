@@ -729,7 +729,9 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
         // tick fraction. Read when the frame was built instead, a frame that judged a hit (judgement, score, sounds,
         // AI-don: a few ms on a slow PC) read it later than its neighbours and drew the lane ahead: it jerked forward
         // as the note in front was hit.
-        _frameTime = _play.Review is null && revealed && !_play.Paused ? chartTime() : null;
+        // Where frames are shown on an even beat, at the time of the frame's beat: a frame that starts late is shown on
+        // time all the same, and notes placed by its start would move by uneven steps.
+        _frameTime = _play.Review is null && revealed && !_play.Paused ? chartTime() - Shell.Application.SinceFrameDue : null;
         screen.UpdateVisibility(showStage, showInfo: _play.Lanes.Battle?.ResultShownAt is null);
         openVideo(_frameTime ?? chartTime());
         if (CanEditEffects && !Shell.Editor.IsOpen

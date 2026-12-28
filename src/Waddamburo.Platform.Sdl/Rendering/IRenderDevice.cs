@@ -77,6 +77,9 @@ internal interface IRenderDevice : IDisposable
     /// <summary>Presents in step with the display (true) or at once.</summary>
     void SetVsync(bool vsync);
 
+    /// <summary>Every frame is shown, in order, for one refresh of the screen: <see cref="Timing.FramePacer"/>.</summary>
+    bool ShowsEveryFrame => false;
+
     /// <summary>What the game renders with and on, for a performance report.</summary>
     IReadOnlyList<string> Describe();
 
