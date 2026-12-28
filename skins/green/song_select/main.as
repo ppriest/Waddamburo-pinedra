@@ -86,6 +86,10 @@ _global.crownLabel = function(wins, course) {
 _global.drawCrowns = function(clip, crowns, course) {
     var left = Wd.get("player.joined", 1) == true;
     var right = Wd.get("player.joined", 2) == true;
+    // Most spines of a step through the list: no crown before or after.
+    var bare = course < 0 && crowns == undefined ? (left ? 1 : 0) + (right ? 2 : 0) : undefined;
+    if (bare != undefined && clip.bare == bare) return;
+    clip.bare = bare;
     clip.gotoAndStop(left && right ? "duet" : "solo");
     // The spine's solo frame retains both duet anchors. Keep their original
     // positions across redraws so either drum can occupy the midpoint alone.
@@ -2213,7 +2217,10 @@ class GreenListLogic {
 
     function dressRank(clip, e) {
         var rank = e.badges == undefined ? undefined : e.badges.rank;
-        clip._visible = rank != undefined && rank >= 1 && rank <= 10;
+        var shown = rank != undefined && rank >= 1 && rank <= 10;
+        if (!shown && clip.resting) return;
+        clip.resting = !shown;
+        clip._visible = shown;
         if (clip._visible && e.rankFrame > 1) clip.gotoAndPlay(e.rankFrame);
         else {
             clip.gotoAndStop("init");
@@ -2479,6 +2486,7 @@ class GreenListLogic {
         }
         // Resume after the slot reset's queued stop actions have run.
         if (this.resumeFrame != undefined) {
+            this.slot(CENTER).asDressed = false;
             this.slot(CENTER).base_.expand_.gotoAndPlay(this.resumeFrame);
             this.resumeFrame = undefined;
         }
@@ -2887,6 +2895,7 @@ class GreenListLogic {
     function widen(e, b) {
         var g = this.clip();
         this.widened = true;
+        b.asDressed = false;
         if (e.kind == "genre") {
             b.folderaccessory_.icon_._visible = false;
             b.accessory_._alpha = 0;
@@ -2945,6 +2954,7 @@ class GreenListLogic {
         if (x.entering && this.widened && x.step < 8) x.step++;
         var extra = 150 * Math.max(0, x.step) / 8;
         var f = end.base_.folder_;
+        end.asDressed = false;
         f.center_._xscale = (76 + gap + extra) / FOLDER_RATIO;
         f.center_._x = FOLDER_CENTER_X + x.inward * (12 + (gap - extra) / 2);
         if (x.inward > 0) f.left_._x = FOLDER_SIDE_X[0] - extra;
@@ -3460,11 +3470,21 @@ class GreenBoard extends MovieClip {
     function FeatureNameTateSet() { featureSlot(this.accessory_, "tate"); }
     function FeatureIconSet() { featureSlot(this.folderaccessory_.icon_, "icon"); }
     var entry; var fill; var state; var style; var split;
+    var folderStyle; var edge;
+    var asDressed; // a song's board nothing has touched since dress()
 
     function dress(e, slot, style, folderStyle, inCentreFolder) {
         if (folderStyle == undefined) folderStyle = style;
         this.entry = e;
+        var edge = e.folder < 0 || inCentreFolder ? "none" : e.size == 1 ? "both" : e.pos == 0 ? "first" : e.pos == e.size - 1 ? "last" : "middle";
+        // Most boards of a step through a folder: another song, the same board.
+        if (this.asDressed && e.kind == "song" && this.style == style && this.folderStyle == folderStyle && this.edge == edge) {
+            this.dressSong(e, slot);
+            return;
+        }
         this.style = style;
+        this.folderStyle = folderStyle;
+        this.edge = edge;
         if (this.fill == undefined) {
             this.fill = this.attachMovie("BoardFillRect", "song_name" + slot, this.getNextHighestDepth());
             this.fill._x = 46;
@@ -3502,13 +3522,10 @@ class GreenBoard extends MovieClip {
             }
         } else if (!back) {
             this.accessory_._visible = true;
-            Wd.request("row.art", e.row, "song_name" + slot, e.rolls ? "rollingSpine" : "spine");
             this.fill._alpha = 100;
             // A recycled incoming slot may still be parked at frame_out_end.
             this.accessory_.gotoAndStop("init");
-            var badges = e.badges;
-            showBadge(this.accessory_.icon_, badges == undefined ? undefined : badges.spine, 0);
-            drawCrowns(this.accessory_.crown_, e.crowns, -1);
+            this.dressSong(e, slot);
         }
         var waiwaiSwitch = genre && style == "通常とワイワイ移動" && _global.SS.msg1st != undefined;
         this.folderaccessory_.icon_._visible = (genre && style == EVENT_STYLE) || waiwaiSwitch;
@@ -3519,11 +3536,20 @@ class GreenBoard extends MovieClip {
         if (back) this.accessory_._visible = false;
         this.pieces(e, inCentreFolder);
         this.expand(false);
+        this.asDressed = e.kind == "song";
+    }
+
+    function dressSong(e, slot) {
+        Wd.request("row.art", e.row, "song_name" + slot, e.rolls ? "rollingSpine" : "spine");
+        var badges = e.badges;
+        showBadge(this.accessory_.icon_, badges == undefined ? undefined : badges.spine, 0);
+        drawCrowns(this.accessory_.crown_, e.crowns, -1);
     }
 
     // The open-folder pieces under a board of an open folder (left end, middle, right end); none when the centre is
     // in that folder (its frame shows instead) or the board is no folder's.
     function pieces(e, inCentreFolder) {
+        this.asDressed = false;
         var f = this.base_.folder_;
         f.left_._alpha = 100;
         f.right_._alpha = 100;
@@ -3554,6 +3580,7 @@ class GreenBoard extends MovieClip {
 
     // Widened as the centre (a folder's own wide face; a song's shows on the list's expand_), or a plain board.
     function expand(on) {
+        this.asDressed = false;
         if (this.state == "genre" && (this.style == EVENT_STYLE || (this.style == "通常とワイワイ移動" && _global.SS.msg1st != undefined)))
             this.folderaccessory_.icon_._visible = !on;
         var back = this.entry.kind == "back" || this.entry.kind == "top";
@@ -3592,6 +3619,7 @@ class GreenBoard extends MovieClip {
     // A song board's accessories sliding in (as it leaves the centre) or out (as it becomes the centre).
     function icon(arriving) {
         if (this.state != "music") return;
+        this.asDressed = false;
         this.accessory_._alpha = 100;
         this.accessory_.gotoAndPlay(arriving ? "frame_in" : "frame_out");
     }
