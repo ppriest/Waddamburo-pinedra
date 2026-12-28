@@ -28,6 +28,14 @@ public static class BlockCompressionDecoder
         ParserLimits? limits = null) =>
         decode(blocks, width, height, 16, true, limits ?? ParserLimits.Default, nibbleAlpha: true);
 
+    /// <summary>Into <paramref name="rgba"/> (width * height * 4 bytes, every one written), not a new array.</summary>
+    public static void DecodeBc1(ReadOnlySpan<byte> blocks, int width, int height, Span<byte> rgba) =>
+        decode(blocks, width, height, 8, false, ParserLimits.Default, rgba);
+
+    /// <summary>Into <paramref name="rgba"/> (width * height * 4 bytes, every one written), not a new array.</summary>
+    public static void DecodeBc3(ReadOnlySpan<byte> blocks, int width, int height, Span<byte> rgba) =>
+        decode(blocks, width, height, 16, true, ParserLimits.Default, rgba);
+
     private static byte[] decode(
         ReadOnlySpan<byte> blocks,
         int width,
@@ -36,6 +44,13 @@ public static class BlockCompressionDecoder
         bool hasExplicitAlpha,
         ParserLimits limits,
         bool nibbleAlpha = false)
+    {
+        var rgba = new byte[checked((int)checkedOutput(width, height, limits))];
+        decode(blocks, width, height, blockLength, hasExplicitAlpha, limits, rgba, nibbleAlpha);
+        return rgba;
+    }
+
+    private static long checkedOutput(int width, int height, ParserLimits limits)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(width);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(height);
@@ -56,12 +71,6 @@ public static class BlockCompressionDecoder
                 0);
         }
 
-        var blockWidth = (width + 3) / 4;
-        var blockHeight = (height + 3) / 4;
-        var requiredInput = checked(blockWidth * blockHeight * blockLength);
-        if (blocks.Length < requiredInput)
-            throw new FormatReadException("Compressed texture blocks are truncated", 0, requiredInput, blocks.Length);
-
         var outputLength = checked((long)width * height * 4);
         if (outputLength > limits.MaxTextureBytes)
         {
@@ -80,7 +89,27 @@ public static class BlockCompressionDecoder
                 0);
         }
 
-        var rgba = new byte[checked((int)outputLength)];
+        return outputLength;
+    }
+
+    private static void decode(
+        ReadOnlySpan<byte> blocks,
+        int width,
+        int height,
+        int blockLength,
+        bool hasExplicitAlpha,
+        ParserLimits limits,
+        Span<byte> rgba,
+        bool nibbleAlpha = false)
+    {
+        if (rgba.Length != checkedOutput(width, height, limits))
+            throw new ArgumentException("The output must hold width * height * 4 bytes.", nameof(rgba));
+        var blockWidth = (width + 3) / 4;
+        var blockHeight = (height + 3) / 4;
+        var requiredInput = checked(blockWidth * blockHeight * blockLength);
+        if (blocks.Length < requiredInput)
+            throw new FormatReadException("Compressed texture blocks are truncated", 0, requiredInput, blocks.Length);
+
         Span<Rgba> colours = stackalloc Rgba[4];
         Span<byte> alphas = stackalloc byte[8];
         for (var blockY = 0; blockY < blockHeight; blockY++)
@@ -135,8 +164,6 @@ public static class BlockCompressionDecoder
                 }
             }
         }
-
-        return rgba;
     }
 
     private static void buildAlphaPalette(ReadOnlySpan<byte> block, Span<byte> alphas)

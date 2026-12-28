@@ -126,7 +126,7 @@ internal sealed class ScenePresenter(SdlApplication application, DirectoryLumenM
             if (_uploadedAhead.ContainsKey(content))
                 continue;
             if (!_partial.ContainsKey(content))
-                makeRoom(SceneTextures.Missing(content));
+                makeRoom([content], needed: true);
             var (uploaded, next) = _partial.GetValueOrDefault(content, (new RenderTextureId[content.Textures.Length], 0));
             for (; next < uploaded.Length; next++)
             {
@@ -211,8 +211,8 @@ internal sealed class ScenePresenter(SdlApplication application, DirectoryLumenM
             var content = warming.Content.Result;
             var missing = SceneTextures.Missing(content);
             if (movie.Depth == 1)
-                makeRoom(missing);
-            if (application.TextureCount + missing > MaximumTextures)
+                makeRoom([content], needed: false);
+            if (!fits([content]))
             {
                 _skipped.Add(movie.Key);
                 if (movie.Depth > 1)
@@ -272,17 +272,25 @@ internal sealed class ScenePresenter(SdlApplication application, DirectoryLumenM
     private static IEnumerable<(string ArchiveId, string MovieId)> keys(IEnumerable<SceneLayerDefinition> layers) =>
         layers.Select(static layer => (layer.ArchiveId, layer.MovieId));
 
-    // Kept copies go until so many more textures fit, the longest unused first: never what is shown, being prefetched or
-    // one switch away.
-    private void makeRoom(int textures)
+    private bool fits(LumenMovieContent[] contents) => application.TextureCount + contents.Sum(SceneTextures.Missing) <= MaximumTextures
+        && (!application.TextureMemoryShort || application.TextureBytesFit(contents.Sum(SceneTextures.MissingBytes)));
+
+    // Kept copies go until these movies' textures fit, the longest unused first: never what is shown or being prefetched,
+    // and what is one switch away only for a switch's own movies (needed).
+    private void makeRoom(LumenMovieContent[] contents, bool needed)
     {
-        while (application.TextureCount + textures > MaximumTextures)
+        while (!fits(contents))
         {
             ((string ArchiveId, string MovieId) Key, Kept Copy)? oldest = null;
-            foreach (var (key, copy) in _kept)
-                if (!_shown.Contains(key) && !_prefetching.Contains(key) && !_protected.Contains(key)
-                    && (oldest is null || copy.Used <= oldest.Value.Copy.Used))
-                    oldest = (key, copy);
+            foreach (var unprotected in needed ? [true, false] : (bool[])[true])
+            {
+                foreach (var (key, copy) in _kept)
+                    if (!_shown.Contains(key) && !_prefetching.Contains(key) && !(unprotected && _protected.Contains(key))
+                        && (oldest is null || copy.Used <= oldest.Value.Copy.Used))
+                        oldest = (key, copy);
+                if (oldest is not null)
+                    break;
+            }
             if (oldest is not { } drop)
                 return;
             _kept.Remove(drop.Key);
@@ -377,9 +385,8 @@ internal sealed class ScenePresenter(SdlApplication application, DirectoryLumenM
         var decoded = movies.DecodedPrefetches.Count();
         _shown = [.. keys(scene.Layers.Select(static layer => layer.Definition))];
         // What is neither kept nor up already goes up now.
-        makeRoom(scene.Layers.Select(static layer => layer.Content).Distinct()
-            .Where(content => !_uploadedAhead.ContainsKey(content) && !_kept.Values.Any(copy => ReferenceEquals(copy.Content, content)))
-            .Sum(SceneTextures.Missing));
+        makeRoom([.. scene.Layers.Select(static layer => layer.Content).Distinct()
+            .Where(content => !_uploadedAhead.ContainsKey(content) && !_kept.Values.Any(copy => ReferenceEquals(copy.Content, content)))], needed: true);
         _textures = SceneTextures.Upload(application, scene, takeAhead);
         Console.WriteLine($"Scene {scene.Id}: {ahead - _uploadedAhead.Count - _partial.Count} of {scene.Layers.Length} movies "
             + $"uploaded ahead ({ahead} ready, {decoded} decoded ahead); textures {application.TextureUsage}.");

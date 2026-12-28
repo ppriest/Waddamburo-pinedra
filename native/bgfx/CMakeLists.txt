@@ -43,7 +43,11 @@ endif()
 # A scene switch holds the old scene, the prefetched new one and the kept Song Select/gameplay
 # copies at once (~4000 textures peak); bgfx's default 4096 handles ran out mid-session.
 set(_cxx_flags "-DBGFX_CONFIG_MAX_TEXTURES=16384")
-if(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^arm")
+  # The MiSTer probe: only bgfx's no-op renderer (always built). Its GPU, Pinedra, is fixed-function
+  # OpenGL 1.4, which no bgfx renderer drives.
+  string(APPEND _cxx_flags " -DBGFX_CONFIG_RENDERER_VULKAN=0")
+elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID)
   # Naming any renderer skips all of config.h's defaults, so Vulkan is listed too.
   string(APPEND _cxx_flags " -DBGFX_CONFIG_RENDERER_OPENGL=0 -DBGFX_CONFIG_RENDERER_OPENGLES=30 -DBGFX_CONFIG_RENDERER_VULKAN=1")
 endif()

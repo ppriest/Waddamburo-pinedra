@@ -18,7 +18,7 @@ public sealed class BufferedAudioSource : IAudioStreamSource
     private const int DecodeFrames = 4096;
 
     private readonly object _gate = new();
-    private readonly NativeAudioDecoder _decoder;
+    private NativeAudioDecoder _decoder;
     private readonly SampleMemory<float> _ring;
     private readonly CancellationTokenSource _cancellation = new();
     private readonly Task _producer;
@@ -28,6 +28,34 @@ public sealed class BufferedAudioSource : IAudioStreamSource
     private bool _disposed;
     private Exception? _failure;
     private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly string? _path;
+    private readonly (ulong Start, ulong End)? _loop; // in frames
+
+    /// <summary>A file from its start, over and over with <paramref name="loop"/> (its own loop, or all of it).</summary>
+    public BufferedAudioSource(string path, SdlAudioFormat format, bool loop)
+    {
+        Format = format;
+        _path = path;
+        _decoder = open(path);
+        if (loop)
+            _loop = _decoder.Info is { LoopStartFrame: { } start, LoopEndFrame: { } end } && start < end ? (start, end) : (0, ulong.MaxValue);
+        _ring = new(checked(format.SampleRate * format.Channels / 2));
+        _producer = Task.Factory.StartNew(produce, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+    }
+
+    private NativeAudioDecoder open(string path) => new(path, checked((uint)Format.SampleRate), checked((uint)Format.Channels));
+
+    // From the file's start again: a seek into some of the game's banks lands hundreds of frames off.
+    private bool reopen()
+    {
+        var next = open(_path!);
+        var last = next;
+        lock (_gate)
+            if (!_disposed)
+                (_decoder, last) = (next, _decoder);
+        last.Dispose();
+        return last != next;
+    }
 
     public BufferedAudioSource(Stream input, SdlAudioFormat format, TimeSpan start = default)
     {
@@ -93,13 +121,27 @@ public sealed class BufferedAudioSource : IAudioStreamSource
     private void produce()
     {
         var decoded = new float[DecodeFrames * Format.Channels];
+        var loop = _loop;
+        var position = 0ul;
+        var from = 0ul; // decoded up to there only to go on from there
         try
         {
             while (!_cancellation.IsCancellationRequested)
             {
-                var count = _decoder.Read(decoded);
+                var wanted = loop is { } region ? (int)Math.Min(DecodeFrames, (position < from ? from : region.End) - position) : DecodeFrames;
+                var count = wanted == 0 ? 0 : _decoder.Read(decoded.AsSpan(0, wanted * Format.Channels));
                 if (count == 0)
-                    break;
+                {
+                    if (wanted != 0 && loop is not null)
+                        loop = (0, ulong.MaxValue); // a loop past the end is none: all of it
+                    if (loop is not { } again || position <= again.Start || !reopen())
+                        break;
+                    (position, from) = (0, again.Start);
+                    continue;
+                }
+                position += (ulong)(count / Format.Channels);
+                if (position <= from)
+                    continue;
                 var offset = 0;
                 while (offset < count)
                 {

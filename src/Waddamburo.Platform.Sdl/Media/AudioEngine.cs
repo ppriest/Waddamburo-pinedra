@@ -68,13 +68,13 @@ public sealed class AudioEngine : IDisposable
 
     private void attach(IAudioOutput device)
     {
-        if (device is SdlAudioDevice voiced && !DiagnosticSwitches.SoftwareMix)
+        if (device is IVoiceAudioOutput voiced && !(device is SdlAudioDevice && DiagnosticSwitches.SoftwareMix))
         {
-            // Every sound on a device stream of its own, mixed by SDL's native thread (see AudioMixer.Device): a GC
+            // Every sound on a device stream of its own, mixed by a native thread (see AudioMixer.Device): a GC
             // pause no longer silences anything playing. The pump only refills and sets gains.
             Mixer.UseDirectVoices(voiced.CreateDirectVoice);
-            Mixer.UseDeviceVoices(voiced.CreateVoiceStream);
-            voiced.Resume();
+            Mixer.UseDeviceVoices(voiced.CreateVoiceStream, voiced.StreamAhead);
+            (device as SdlAudioDevice)?.Resume();
             _producer = new Thread(pump) { IsBackground = true, Name = "Audio pump", Priority = ThreadPriority.Highest };
             _producer.Start();
         }
@@ -168,9 +168,14 @@ public sealed class AudioEngine : IDisposable
 
     private readonly Dictionary<string, Task<AudioClip>> _preloaded = [];
 
+    /// <summary>Whether <see cref="PlayLoop"/> and <see cref="PlayOneShot"/> decode a file as it plays, keeping nothing: the MiSTer's memory is too small for it.</summary>
+    public bool DecodesWhilePlaying => _device is MrAudioOutput;
+
     /// <summary>Decodes a file in the background and keeps it for <see cref="PlayLoop"/> and <see cref="PlayOneShot"/>.</summary>
     public void Preload(string path)
     {
+        if (DecodesWhilePlaying)
+            return;
         var format = _device.Format;
         _preloaded.TryAdd(Path.GetFullPath(path), Task.Run(() => AudioClip.Load(path, format)));
     }
@@ -181,6 +186,8 @@ public sealed class AudioEngine : IDisposable
         if (!File.Exists(path))
             throw new FileNotFoundException("The audio file does not exist.", path);
         var format = _device.Format;
+        if (DecodesWhilePlaying && maximumDuration is null && sourceStreamIndex == 0)
+            return Mixer.PlayStream(new FileAudioSource(path, format, loop), bus, volume);
         var kept = maximumDuration is null && sourceStreamIndex == 0 ? _preloaded.GetValueOrDefault(Path.GetFullPath(path)) : null;
         var decoding = kept ?? Task.Run(() => AudioClip.Load(path, format, maximumDuration, sourceStreamIndex));
         _ = decoding.ContinueWith(task => Console.Error.WriteLine($"{Path.GetFileName(path)} is unavailable: {task.Exception!.InnerException!.Message}"),

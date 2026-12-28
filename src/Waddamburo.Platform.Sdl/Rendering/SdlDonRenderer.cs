@@ -216,14 +216,15 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
     private long _previewDrawn; // Stopwatch timestamp of the last preview drawn: at most 30 a second
     private bool _disposed;
 
-    internal SdlDonRenderer(RenderDevice compositor, string assetRoot)
+    internal SdlDonRenderer(IRenderDevice compositor, string assetRoot)
     {
-        _compositor = compositor;
+        _gl = compositor as GlRenderDevice;
+        _compositor = (compositor as RenderDevice)!; // (null with _gl)
         _assetRoot = Path.GetFullPath(assetRoot ?? throw new ArgumentNullException(nameof(assetRoot)));
         if (!Directory.Exists(_assetRoot))
             throw new DirectoryNotFoundException($"Don asset root does not exist: {_assetRoot}");
 
-        _nijiiro = File.Exists(Path.Combine(_assetRoot, NijiiroMotions, "don_norm_loop.nuanmb"));
+        _nijiiro = IsNijiiro(_assetRoot);
         // Every motion up front (~80 files, ~4 MB): reading one as it first played stalled that frame
         // (Go-Go, fever and combo motions mid-song). Files of another shape are not motions.
         foreach (var file in _nijiiro ? Directory.EnumerateFiles(Path.Combine(_assetRoot, NijiiroMotions), "*.nuanmb")
@@ -248,49 +249,54 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
             _skeleton = DonSkeleton.ForAnimation(bind);
             _bindWorld = _skeleton.EvaluateWorld(bind.GetFrame(0));
         }
-        _modelProgram = BgfxSupport.LoadProgram("vs_don", "fs_don");
-        _postProgram = BgfxSupport.LoadProgram("vs_don_post", "fs_don_post");
-        _materialSampler = bgfx.create_uniform("s_material", bgfx.UniformType.Sampler, 1);
-        _characterSampler = bgfx.create_uniform("s_character", bgfx.UniformType.Sampler, 1);
-        _cameraUniform = bgfx.create_uniform("u_camera", bgfx.UniformType.Mat4, 1);
-        _bonesUniform = bgfx.create_uniform("u_bones", bgfx.UniformType.Mat4, PaletteSize);
-        _outlineUniform = bgfx.create_uniform("u_outline", bgfx.UniformType.Vec4, 1);
-        _materialUniform = bgfx.create_uniform("u_material", bgfx.UniformType.Vec4, 1);
-        _replaceRedUniform = bgfx.create_uniform("u_replaceRed", bgfx.UniformType.Vec4, 1);
-        _replaceGreenUniform = bgfx.create_uniform("u_replaceGreen", bgfx.UniformType.Vec4, 1);
-        _replaceBlueUniform = bgfx.create_uniform("u_replaceBlue", bgfx.UniformType.Vec4, 1);
-        _postUniform = bgfx.create_uniform("u_post", bgfx.UniformType.Vec4, 1);
-        fixed (bgfx.VertexLayout* layout = &_meshLayout)
+        if (_gl is null)
         {
-            bgfx.vertex_layout_begin(layout, bgfx.RendererType.Noop);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.Position, 3, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.Normal, 3, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.TexCoord0, 2, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.Color0, 4, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.Weight, 4, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_add(layout, bgfx.Attrib.Indices, 4, bgfx.AttribType.Float, false, false);
-            bgfx.vertex_layout_end(layout);
+            _modelProgram = BgfxSupport.LoadProgram("vs_don", "fs_don");
+            _postProgram = BgfxSupport.LoadProgram("vs_don_post", "fs_don_post");
+            _materialSampler = bgfx.create_uniform("s_material", bgfx.UniformType.Sampler, 1);
+            _characterSampler = bgfx.create_uniform("s_character", bgfx.UniformType.Sampler, 1);
+            _cameraUniform = bgfx.create_uniform("u_camera", bgfx.UniformType.Mat4, 1);
+            _bonesUniform = bgfx.create_uniform("u_bones", bgfx.UniformType.Mat4, PaletteSize);
+            _outlineUniform = bgfx.create_uniform("u_outline", bgfx.UniformType.Vec4, 1);
+            _materialUniform = bgfx.create_uniform("u_material", bgfx.UniformType.Vec4, 1);
+            _replaceRedUniform = bgfx.create_uniform("u_replaceRed", bgfx.UniformType.Vec4, 1);
+            _replaceGreenUniform = bgfx.create_uniform("u_replaceGreen", bgfx.UniformType.Vec4, 1);
+            _replaceBlueUniform = bgfx.create_uniform("u_replaceBlue", bgfx.UniformType.Vec4, 1);
+            _postUniform = bgfx.create_uniform("u_post", bgfx.UniformType.Vec4, 1);
+            fixed (bgfx.VertexLayout* layout = &_meshLayout)
+            {
+                bgfx.vertex_layout_begin(layout, bgfx.RendererType.Noop);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.Position, 3, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.Normal, 3, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.TexCoord0, 2, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.Color0, 4, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.Weight, 4, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_add(layout, bgfx.Attrib.Indices, 4, bgfx.AttribType.Float, false, false);
+                bgfx.vertex_layout_end(layout);
+            }
+            var postLayout = new bgfx.VertexLayout();
+            bgfx.vertex_layout_begin(&postLayout, bgfx.RendererType.Noop);
+            bgfx.vertex_layout_add(&postLayout, bgfx.Attrib.Position, 2, bgfx.AttribType.Float, false, false);
+            bgfx.vertex_layout_end(&postLayout);
+            ReadOnlySpan<float> triangle = [-1, -1, 3, -1, -1, 3];
+            _postTriangle = bgfx.create_vertex_buffer(BgfxSupport.Copy(MemoryMarshal.AsBytes(triangle)), &postLayout, 0);
         }
-        var postLayout = new bgfx.VertexLayout();
-        bgfx.vertex_layout_begin(&postLayout, bgfx.RendererType.Noop);
-        bgfx.vertex_layout_add(&postLayout, bgfx.Attrib.Position, 2, bgfx.AttribType.Float, false, false);
-        bgfx.vertex_layout_end(&postLayout);
-        ReadOnlySpan<float> triangle = [-1, -1, 3, -1, -1, 3];
-        _postTriangle = bgfx.create_vertex_buffer(BgfxSupport.Copy(MemoryMarshal.AsBytes(triangle)), &postLayout, 0);
-        _whiteTexture = BgfxSupport.CreateRgba8(1, 1, [255, 255, 255, 255]);
-        _ownedTextures.Add(_whiteTexture);
+        _whiteTexture = uploadRgba(1, 1, [255, 255, 255, 255]);
         SetCostume(0, null, 0, 0, 0);
         SetCostume(1, null, 0, 0, 0);
         SetCostume(2, null, 0, 0, 0);
         SetCostume(PreviewSlot, null, 0, 0, 0);
         SetCostume(PortraitSlot, null, 0, 0, 0);
         for (var index = 0; index < PortraitSlot; index++) // (a costume picture is a target of its own)
-            _targets[index] = createTarget((600, 600));
+            _targets[index] = createTarget(_gl is { HalvesArt: true } ? (304u, 304u) : (600u, 600u));
         var idle = loadMotion("don_select_loop");
         foreach (var player in _players)
             player.Set(idle, idle);
         _players[PortraitSlot].Hold = 0;
-        _compositor.AddPrepass(this);
+        if (_gl is null)
+            _compositor.AddPrepass(this);
+        else
+            _gl.AddPrepass(this);
     }
 
     public RenderTextureId GetTexture(int playerIndex)
@@ -402,7 +408,7 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
             }
             // Not on screen this frame (attract, an absent second player): skip its two passes. The
             // first record creates the texture the scene's surface resolves to, so it always runs.
-            if (_targets[index].TextureId.Value != 0 && !_compositor.Draws(_targets[index].TextureId))
+            if (_targets[index].TextureId is { Value: not 0 } texture && !(_gl?.Draws(texture) ?? _compositor.Draws(texture)))
                 continue;
             resizeTarget(index, (pixels(_targetSizes[index].Width), pixels(_targetSizes[index].Height)));
             recordPlayer(index);
@@ -411,6 +417,11 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
 
     private void recordPreview()
     {
+        if (_gl is not null)
+        {
+            previewGl();
+            return;
+        }
         // A read lands a frame or two after it is asked for; one at a time, so frames come as fast as it allows.
         if (_readbackFrame is { } ready)
         {
@@ -462,6 +473,12 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
     {
         if (_disposed)
             return;
+        if (_gl is not null)
+        {
+            releaseGl();
+            _disposed = true;
+            return;
+        }
         if (_readback.Valid)
             bgfx.destroy_texture(_readback);
         if (_readbackPixels != null)
@@ -555,7 +572,7 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
         var accessory = _accessories[playerIndex];
         // The puchi is drawn straight into the post target, one render-target pass fewer than Don: where
         // targets start at the bottom left (GL: Android, Switch) that pass's flip does not cancel, so flip it here.
-        var flipAccessory = bgfx.get_caps()->originBottomLeft != 0;
+        var flipAccessory = _gl is null && bgfx.get_caps()->originBottomLeft != 0;
         var accessoryCamera = camera;
         if (flipAccessory)
         {
@@ -573,6 +590,11 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
             MemoryMarshal.Cast<float, Matrix4x4>(_accessoryUniforms.AsSpan()), playerIndex == PreviewSlot ? PreviewPuchiFrame : null, otherSide);
         if (playerIndex == PreviewSlot)
             PreviewPuchiArea = accessory is null ? default : puchiArea(accessory.Bounds, camera);
+        if (_gl is not null)
+        {
+            drawGl(playerIndex, expression, reflectedCamera, accessoryMeshes);
+            return;
+        }
 
         var modelView = playerIndex == PreviewSlot ? PreviewModelView : playerIndex == PortraitSlot ? PortraitModelView : (ushort)(playerIndex * 2);
         var postView = (ushort)(modelView + 1);
@@ -833,6 +855,11 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
                     vertex.Color,
                     vertex.BoneWeights,
                     vertex.BoneIndices)).ToArray();
+                if (_gl is not null)
+                {
+                    meshes.Add(glMesh(vertices, polygon, textures));
+                    continue;
+                }
                 fixed (bgfx.VertexLayout* layout = &_meshLayout)
                 {
                     var mesh = new GpuMesh(
@@ -936,6 +963,8 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
 
     private Target createTarget((uint Width, uint Height) pixels, RenderTextureId? reuse = null)
     {
+        if (_gl?.CreateDonTarget(pixels, reuse) is { } made)
+            return new Target(default, default, made.TextureId, pixels, made);
         var (width, height) = ((ushort)pixels.Width, (ushort)pixels.Height);
         var attachments = stackalloc bgfx.TextureHandle[2];
         // Clamped: the outline pass reads round each pixel, and a wrap brought a part at one edge to the other.
@@ -956,6 +985,11 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
     {
         var old = _targets[index];
         if (pixels == old.Pixels) return;
+        if (old.Gl is { } drawn)
+        {
+            _targets[index] = old with { Pixels = pixels, Gl = _gl!.ResizeDonTarget(drawn, pixels) };
+            return;
+        }
         _targets[index] = createTarget(pixels, old.TextureId);
         // bgfx defers the destruction until frames in flight no longer use them.
         bgfx.destroy_frame_buffer(old.Model);
@@ -964,6 +998,8 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
 
     private bgfx.TextureHandle uploadRgba(uint width, uint height, ReadOnlySpan<byte> pixels)
     {
+        if (_gl is not null)
+            return glPicture(width, height, pixels);
         var texture = BgfxSupport.CreateRgba8(width, height, pixels);
         _ownedTextures.Add(texture);
         return texture;
@@ -1242,7 +1278,7 @@ public sealed unsafe partial class SdlDonRenderer : IDisposable, IGpuRenderPrepa
     }
 
     private readonly record struct Target(bgfx.FrameBufferHandle Model, bgfx.FrameBufferHandle Post,
-        RenderTextureId TextureId, (uint Width, uint Height) Pixels);
+        RenderTextureId TextureId, (uint Width, uint Height) Pixels, GlDonTarget? Gl = null);
 
     [StructLayout(LayoutKind.Sequential)]
     private readonly record struct GpuVertex(

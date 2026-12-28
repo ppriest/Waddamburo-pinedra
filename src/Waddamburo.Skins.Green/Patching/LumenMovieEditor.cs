@@ -91,11 +91,28 @@ public sealed class LumenMovieEditor
     {
         if (_split.TryGetValue(source, out var known))
             return known;
-        var texture = _textures[checked((int)source)];
+        var (texture, matched) = (_textures[checked((int)source)], _textures[checked((int)reference)]);
+        if (_content.DefersPixels)
+        {
+            var bare = texture with { Rgba8 = [], Bc7 = default, Blocks = default };
+            _textures.Add(bare with { Index = _textures.Count, Later = () => split(texture, matched).Body });
+            _textures.Add(bare with { Index = _textures.Count, Later = () => split(texture, matched).Light });
+        }
+        else
+        {
+            var (body, light) = split(texture, matched);
+            _textures.Add(texture with { Index = _textures.Count, Rgba8 = [.. body], Bc7 = default, Blocks = default });
+            _textures.Add(texture with { Index = _textures.Count, Rgba8 = [.. light], Bc7 = default, Blocks = default });
+        }
+        return _split[source] = ((uint)(_textures.Count - 2), (uint)(_textures.Count - 1));
+    }
+
+    private static (byte[] Body, byte[] Light) split(LumenTextureContent texture, LumenTextureContent reference)
+    {
         var pixels = texture.Pixels().AsSpan();
         var (baseSaturation, baseValue) = (0f, 1f);
         var best = 0f;
-        var referencePixels = _textures[checked((int)reference)].Pixels().AsSpan();
+        var referencePixels = reference.Pixels().AsSpan();
         for (var index = 0; index < referencePixels.Length; index += 4)
         {
             if (referencePixels[index + 3] < 250)
@@ -118,9 +135,7 @@ public sealed class LumenMovieEditor
             light[index] = light[index + 1] = light[index + 2] = l;
             body[index + 3] = light[index + 3] = pixels[index + 3];
         }
-        _textures.Add(texture with { Index = _textures.Count, Rgba8 = [.. body], Bc7 = default, Blocks = default });
-        _textures.Add(texture with { Index = _textures.Count, Rgba8 = [.. light], Bc7 = default, Blocks = default });
-        return _split[source] = ((uint)(_textures.Count - 2), (uint)(_textures.Count - 1));
+        return (body, light);
     }
 
     private static (float Saturation, float Value) saturationValue(ReadOnlySpan<byte> pixels, int index)

@@ -45,6 +45,29 @@ public sealed unsafe class MappedFileMemory : MemoryManager<byte>
         return new MappedFileMemory(file.CreateViewAccessor(0, length, MemoryMappedFileAccess.Read), (int)length).Memory;
     }
 
+    /// <summary>
+    /// Tells the OS how mapped bytes (address, length) will be read: all of them soon, or here and there. Set where the files
+    /// are on a slow disk (the MiSTer's SD card); without it the OS reads ahead as it sees fit.
+    /// </summary>
+    public static Action<nint, nint, bool>? Advise { get; set; }
+
+    /// <summary>Bytes of a mapped file that will be read soon: the OS starts reading them, and only them, in the background.</summary>
+    public static void WillNeed(ReadOnlyMemory<byte> bytes) => advise(bytes, soon: true);
+
+    /// <summary>
+    /// Mapped bytes read here and there from now on: a read that finds its page missing brings in that page, not the 128 KiB
+    /// around it.
+    /// </summary>
+    public static void ReadsSparsely(ReadOnlyMemory<byte> bytes) => advise(bytes, soon: false);
+
+    private static void advise(ReadOnlyMemory<byte> bytes, bool soon)
+    {
+        if (Advise is null || bytes.IsEmpty)
+            return;
+        using var pinned = bytes.Pin();
+        Advise((nint)pinned.Pointer, bytes.Length, soon);
+    }
+
     public override Span<byte> GetSpan() => new(_pointer, _length);
 
     public override MemoryHandle Pin(int elementIndex = 0) => new(_pointer + elementIndex);

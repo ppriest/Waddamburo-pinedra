@@ -198,11 +198,14 @@ internal sealed class SoundBank : ISoundPlayer
     {
         try
         {
-            var clip = AudioClip.Load(music.Path, _audio.Mixer.Format, TimeSpan.FromMinutes(2));
+            // Null: decoded as it plays.
+            var clip = _audio.DecodesWhilePlaying && File.Exists(music.Path) ? null
+                : AudioClip.Load(music.Path, _audio.Mixer.Format, TimeSpan.FromMinutes(2));
             return () =>
             {
                 if (_preparedMusic is { } previous) _audio.Mixer.Stop(previous);
-                _preparedMusic = _audio.Mixer.Play(clip, AudioBus.Bgm, loop: loop);
+                _preparedMusic = clip is not null ? _audio.Mixer.Play(clip, AudioBus.Bgm, loop: loop)
+                    : loop ? _audio.PlayLoop(music.Path, AudioBus.Bgm) : _audio.PlayOneShot(music.Path, AudioBus.Bgm);
             };
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or NotSupportedException)

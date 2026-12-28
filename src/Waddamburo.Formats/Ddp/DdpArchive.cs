@@ -40,6 +40,12 @@ public sealed class DdpArchive
         return archive;
     }
 
+    /// <summary>
+    /// Of the textures only the headers will be read (their pictures were made ahead): each brings in its own page, where the
+    /// OS otherwise reads 128 KiB around it.
+    /// </summary>
+    public void ReadsHeadersOnly() => MappedFileMemory.ReadsSparsely(_data);
+
     // Read whole where the platform or the file system can't map it.
     private static ReadOnlyMemory<byte> contents(string path)
     {

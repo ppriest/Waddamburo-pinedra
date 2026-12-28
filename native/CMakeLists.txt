@@ -108,6 +108,11 @@ if(WADDAMBURO_MEDIA_STRETCH)
   add_subdirectory(stretch)
 endif()
 
+option(WADDAMBURO_BUILD_MISTER "Build the MiSTer's sound thread (Linux)" OFF)
+if(WADDAMBURO_BUILD_MISTER)
+  add_subdirectory(mister)
+endif()
+
 add_subdirectory(media)
 add_subdirectory(texture)
 if(WADDAMBURO_BUILD_TEXT)

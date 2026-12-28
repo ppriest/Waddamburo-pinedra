@@ -61,6 +61,8 @@ internal sealed class SceneSwitcher(
         Console.WriteLine($"Activated scene '{Active.Id}' at tick {shell.Tick}.");
     }
 
+    private static readonly int? s_screensAhead = int.TryParse(Environment.GetEnvironmentVariable("WADDAMBURO_SCREENS_AHEAD"), out var ahead) ? ahead : null;
+
     /// <summary>The coordinator's scene becomes the active one and its flow enters it (at launch, and after each switch).</summary>
     public void Activate()
     {
@@ -76,7 +78,9 @@ internal sealed class SceneSwitcher(
         // Every screen there is room for (the texture budget decides); with upscaled textures only the next screens
         // (an upscale is 9x the bytes: the whole graph would fill a GPU's memory).
         // ponytail: no setting; add one (off/on/auto by device memory) if a device runs short.
-        presenter.Want(ScreenGraph.Reachable(Active.Id, shell, shell.Arcade.UpscaleTextures && shell.Application.ShowUpscaled ? 1 : int.MaxValue));
+        // None where texture memory is short (WADDAMBURO_SCREENS_AHEAD: how many switches ahead instead).
+        presenter.Want(ScreenGraph.Reachable(Active.Id, shell, s_screensAhead
+            ?? (shell.Application.TextureMemoryShort ? 0 : shell.Arcade.UpscaleTextures && shell.Application.ShowUpscaled ? 1 : int.MaxValue)));
     }
 
     /// <summary>The scene is going on as another (<see cref="Continue"/>), while the flows leave and enter it: its movies,

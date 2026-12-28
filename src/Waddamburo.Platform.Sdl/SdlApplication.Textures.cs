@@ -13,6 +13,14 @@ public sealed unsafe partial class SdlApplication
         return _renderer!.UploadRgba8(width, height, pixels, atlas);
     }
 
+    /// <summary>A texture whose pixels may be asked for later, on another thread: at the latest when it is first drawn.</summary>
+    public RenderTextureId UploadRgba8Later(uint width, uint height, TexturePixels pixels)
+    {
+        ensureOwnerThread();
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _renderer!.UploadRgba8Later(width, height, pixels);
+    }
+
     /// <summary>Whether BC7 textures can be drawn (natively, or decoded by bgfx).</summary>
     public bool SupportsBc7 => _renderer?.SupportsBc7 ?? false;
 
@@ -70,30 +78,19 @@ public sealed unsafe partial class SdlApplication
         return _renderer!.TryReplaceRgba8(texture, width, height, pixels, keepOriginal);
     }
 
-    // The last presented frame as bgfx saw it: GPU-bound, submit-bound or waiting on the swapchain.
-    private string gpuStats()
-    {
-        if (_renderer is null)
-            return "";
-        var stats = Bgfx.bgfx.get_stats();
-        double ms(long ticks, long frequency) => frequency == 0 ? 0 : ticks * 1000.0 / frequency;
-        // Reports are read by scripts: decimal points whatever the player's locale.
-        return string.Create(System.Globalization.CultureInfo.InvariantCulture, $"; bgfx {stats->numDraw} draws, gpu {ms(stats->gpuTimeEnd - stats->gpuTimeBegin, stats->gpuTimerFreq):F1} ms, "
-            + $"submit {ms(stats->cpuTimeEnd - stats->cpuTimeBegin, stats->cpuTimerFreq):F1} ms, "
-            + $"wait render {ms(stats->waitRender, stats->cpuTimerFreq):F1} ms; "
-            + $"{stats->width}x{stats->height}, textures {stats->textureMemoryUsed / 1048576}, targets {stats->rtMemoryUsed / 1048576} MiB; ")
-            + string.Join(", ", Enumerable.Range(0, stats->numViews).Select(index =>
-            {
-                var view = stats->viewStats[index];
-                return string.Create(System.Globalization.CultureInfo.InvariantCulture,
-                    $"view {view.view} {ms(view.gpuTimeEnd - view.gpuTimeBegin, stats->gpuTimerFreq):F1} ms");
-            }));
-    }
+    // The last presented frame's costs, as the renderer counts them.
+    private string gpuStats() => _renderer?.Stats() ?? "";
 
     /// <summary>Live textures against the renderer's limit ("live/max").</summary>
     public int TextureCount => _renderer?.TextureCount ?? 0;
 
-    public string TextureUsage => _renderer is null ? "" : BgfxSupport.TextureUsage;
+    public string TextureUsage => _renderer?.TextureUsage ?? "";
+
+    /// <summary>Whether so many more textures of so many bytes stay within the renderer's texture memory (true: it has no limit).</summary>
+    public bool TextureBytesFit(long more) => _renderer?.TextureBudget is not { } budget || _renderer.TextureBytes + more <= budget;
+
+    /// <summary>The GPU has little texture memory: screens are not loaded before they are asked for.</summary>
+    public bool TextureMemoryShort => _renderer?.TextureBudget is not null;
 
     public void ReleaseTexture(RenderTextureId texture)
     {
@@ -102,11 +99,19 @@ public sealed unsafe partial class SdlApplication
         _renderer!.ReleaseTexture(texture);
     }
 
-    public SdlDonRenderer CreateDonRenderer(string assetRoot)
+    /// <summary>
+    /// The OpenGL 1.x renderer's game-art size, which pack of textures made ahead it takes ("half" or "full",
+    /// <see cref="GlTextureImage.ArtSize"/>); null on bgfx.
+    /// </summary>
+    public string? GlArtSize => _renderer is GlRenderDevice gl ? gl.HalvesArt ? "half" : "full" : null;
+
+    /// <summary>The Don's 3D renderer; null on OpenGL 1.x for Nijiiro's model or without drawing into textures.</summary>
+    public SdlDonRenderer? CreateDonRenderer(string assetRoot)
     {
         ensureOwnerThread();
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return new SdlDonRenderer(_renderer!, assetRoot);
+        return _renderer is RenderDevice || _renderer is GlRenderDevice { DrawsDon: true } && !SdlDonRenderer.IsNijiiro(assetRoot)
+            ? new SdlDonRenderer(_renderer, assetRoot) : null;
     }
 
     /// <summary>A texture to draw whole frames into (the editor's scene thumbnails and previews).</summary>

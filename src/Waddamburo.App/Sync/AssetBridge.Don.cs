@@ -54,6 +54,8 @@ internal sealed partial class AssetBridge
                 return;
             // ponytail: an own renderer stays until exit once a page asked (the Drumhead frontend has no Don).
             _renderer = shared ?? (_ownRenderer = application.CreateDonRenderer(donRoot!));
+            if (_renderer is null)
+                return; // OpenGL 1.x: no Don
             _renderer.PreviewCaptured = captured;
         }
         if (_renderer == _ownRenderer)

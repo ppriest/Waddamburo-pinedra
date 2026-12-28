@@ -1,0 +1,126 @@
+# MiSTer (Pinedra)
+
+The game runs on the MiSTer's ARM (DE10-Nano, `linux-arm`, self-contained) and draws through the Pinedra core's
+OpenGL 1.x driver (Pinedra SDK). `WADDAMBURO_RENDERER=pinedra` selects it (`GlRenderDevice`); the native libraries
+are built by `eng/mister/build-native.sh`.
+
+| Variable | Effect |
+| --- | --- |
+| `WADDAMBURO_PINEDRA_SIZE` | The framebuffer, `WIDTHxHEIGHT`: 640x480 by default; 640x360 fills a 16:9 TV |
+| `WADDAMBURO_GL_TEXTURES` | `half` or `full` game art; by default half when the stage is 360 lines or fewer (16:9) |
+| `WADDAMBURO_GL_PACK` | The texture pack's folder (below); by default `gl` in the cache folder |
+| `PND_AUDIO_MS` | What the sound device is kept filled to, 21 to 256 ms (whole periods of 512 frames); 21 ms by default. A drum hit waits this long |
+| `WADDAMBURO_SCREENS_AHEAD` | How many screens ahead load in the background; none by default, as texture memory is short (`TextureBudget`) |
+
+`run.sh` reads `debug.env` beside it first, if there is one: variables that replace its own, and arguments for the
+game. The benchmark, recorded:
+
+```sh
+export WADDAMBURO_BENCHMARK_ATTRACT=30
+set -- --benchmark --benchmark-record
+```
+
+## On the card
+
+The game is a standalone Pinedra port (Pinedra SDK, `docs/08-shipping.md`), in `/media/fat/games/waddamburo`:
+
+| Path | What |
+| --- | --- |
+| `app/` | `dotnet publish src/Waddamburo.App -c Release -r linux-arm --self-contained -p:PublishReadyToRun=true`, the native libraries from `eng/mister/build-native.sh`, and Debian 12's `ld-linux-armhf.so.3` |
+| `lib/` | Debian 12's glibc and the libraries the MiSTer lacks, and the SDK's `lib/` (its `libGL.so.1`) |
+| `core/Waddamburo.rbf` | A copy of the SDK's `core/Pinedra SDK.rbf`, from the same SDK as `lib/` |
+| `gl/half/` | The texture pack (below) |
+| `usrdir/data/` | The game's `data` folder; the game writes its settings and logs to `usrdir/waddamburo/` |
+| `cache/` | The game's cache: `run.sh` sets `XDG_CACHE_HOME` here, because MiSTer's root filesystem (`~/.cache`) is read-only |
+| `launcher.sh` | The SDK's `standalone/launcher.sh`, unchanged, with LF line endings (a Windows checkout of the SDK has CRLF) |
+| `launcher.txt`, `run.sh` | From `eng/mister/port/` |
+
+`/media/fat/Scripts/waddamburo_setup.sh` (also from `eng/mister/port/`) is run once, from MiSTer's Scripts menu or
+through MiSTer Remote (`POST http://<mister>:8182/api/scripts/launch/waddamburo_setup.sh`). It starts the launcher
+at every boot and puts `_Other/Waddamburo.mgl` into MiSTer's menu. Picking that, or launching it through MiSTer
+Remote, loads the core under the name `Waddamburo`; the launcher sees the name and starts `run.sh`:
+
+```sh
+curl -X POST http://<mister>:8182/api/launch -d '{"path":"/media/fat/_Other/Waddamburo.mgl"}'
+```
+
+Quitting the game brings back MiSTer's menu. Loading another core ends it, as closing its window would
+(`pnd_gl_core_gone`). MiSTer keeps the OSD settings and controller maps under `Waddamburo`, and a `[Waddamburo]`
+section of `MiSTer.ini` applies to it. The launcher logs to `/tmp/pnd-launcher-*.log`, the game to
+`usrdir/waddamburo/logs/latest.log`.
+
+Nothing is unpacked on the board: its ARM and SD card are slow at that. Copy the files in place with the card in a
+PC, or over the network, and copy only the files that changed. No script assembles `app/` and `lib/` yet.
+
+## Don-chan
+
+Green's 3D Don is drawn into a texture of his own before each frame, as on the other renderers. The core has no vertex
+stage, so the CPU does that work: `native/mister/src/don.c` poses his vertices (NEON), pushes the outline out and picks
+the triangles that face the camera; `DonPosing` does the same in plain C# where the library is missing.
+`GlRenderDevice.Don.cs` draws the result. His body's colours are painted into a copy of its texture for each player.
+Nijiiro's Don needs shaders and is not drawn.
+
+`native/mister/tests/don_test.c` tests the posing without the device.
+
+## Sound
+
+SDL3 has no driver for the MiSTer's sound, so `MrAudioOutput` plays through a small native library (`native/mister`)
+that writes to `/dev/MrAudio` as Pinedra's SDL2 driver does (`SDL_mraudio.c`): 16-bit stereo at 48 kHz into the
+kernel's ring, which the core plays. The game picks it whenever that device opens (`AudioOutputHost`).
+
+The library's own thread mixes, in NEON where the ARM has it. .NET never runs on it, so a garbage collection, which
+stops every managed thread, does not stop the sound. Music and voices are streams the game keeps filled 2 s ahead;
+their volume and pausing act at once. Drum hits are clips the library holds, mixed in when hit: they wait only
+behind what the device has queued (`PND_AUDIO_MS`). The thread is named as SDL's audio thread, so Pinedra's driver
+moves it between the cores as it moves SDL's.
+
+`native/mister/tests/sound_test.c` tests the mixer without the device, on any Linux.
+
+## Input
+
+MiSTer's main program holds every keyboard and pad, so SDL sees none of them. `PinedraInput` reads the Pinedra
+core's input ring through `/dev/mem` instead (block version 3 and later; `SDL_pinedrainput.c`). Keys arrive as SDL
+scancodes. Pads 1 to 4 arrive as gamepad buttons: A is the bottom button, L2 and R2 are the triggers, and the d-pad
+is the d-pad. Sticks are not read, but MiSTer presses the d-pad when the left stick is pushed. A thread polls the
+ring every millisecond and stamps each event on SDL's clock, so judgement does not move by the frame. The log names
+each pad on its first press (`Controller pad1: MiSTer gamepad 1 (Pinedra)`).
+
+Loading another core from MiSTer's menu ends the game, as closing its window would (`pnd_gl_core_gone`).
+
+## Texture pack
+
+The board has no swap, and its 1 GB is shared with MiSTer's own processes. Making textures at upload costs memory
+twice over: decoding BC1/BC3 and resampling leave garbage on the managed heap, and the driver keeps a CPU copy of
+any texture that is not a power of two (`gl_tex.c`). The pack holds every texture already decoded, resampled to
+powers of two at the stage's art size (`GlTextureImage.ArtSize`), and packed with LZ4 (`Lz4Block`): 175 MiB for
+Green at half size, 1,173 MiB as pixels. Each is unpacked in memory as it goes to the core, about 150 MB/s on the
+board. A song's load read 138 to 218 MiB from the card with the pack as pixels, and 18 to 38 MiB with it packed.
+
+Make it on a PC from your own copy of the game. The pack is the game's art, resized: it never goes in a release or
+in the repository.
+
+```powershell
+./eng/mister/bake-gl-pack.ps1 -GameData <game folder> [-Size half|full]
+```
+
+```sh
+eng/mister/bake-gl-pack.sh <game folder> [half|full]
+```
+
+The game folder is the one holding `data/lumendata/packed`. The script builds the app, runs
+`--bake-gl-textures=<size>`, and writes `out/mister/gl/<size>/`: `pack.tar`, and `pack.index`, which says where each
+texture is and has its picture's hash. The game shares a texture between movies by that hash; without `pack.index` it
+reads the tar's headers instead, and shares none. Run again, it adds only the textures that are
+missing. It covers the movies the game has loaded on that PC (`used.txt` in the upscale cache), the fixed scenes and
+every gameplay part. Anything else is made at upload, as without a pack.
+
+The files are the format the game reads: copy them to the board as they are, into `gl/half/` (`run.sh` sets
+`WADDAMBURO_GL_PACK` to `gl`), both after every bake.
+
+```powershell
+robocopy out/mister/gl/half <card>/games/waddamburo/gl/half    # the card in a PC
+```
+
+The log says `GL textures made ahead: N in <folder>`, or that there are none. Each entry is named by its game
+archive and that one's size, its movie, texture index and size, and by `GlTexturePack.Version`. A changed archive or a new
+version makes the old entries unreachable. They are not removed: delete the folder and bake again.

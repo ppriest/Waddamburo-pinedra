@@ -118,6 +118,19 @@
       "binaryDir": "${sourceDir}/../out/build/native/linux-arm64/linux-package"
     },
     {
+      "name": "linux-arm-package",
+      "displayName": "Linux armhf (MiSTer) self-contained libraries, bgfx no-op renderer only (cross build: eng/mister)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/../out/build/native/linux-arm/${presetName}",
+      "toolchainFile": "${sourceDir}/cmake/linux-arm.cmake",
+      "cacheVariables": {
+        "BUILD_TESTING": false,
+        "CMAKE_BUILD_TYPE": "Release",
+        "WADDAMBURO_BUILD_MISTER": true,
+        "WADDAMBURO_PACKAGE": true
+      }
+    },
+    {
       "name": "windows-package",
       "displayName": "Windows x64 self-contained release libraries (mingw-w64: cross build on Linux, or an MSYS2 MINGW64 shell)",
       "inherits": "base",
@@ -243,6 +256,7 @@
     { "name": "linux-audio-complete", "configurePreset": "linux-audio-complete" },
     { "name": "linux-package", "configurePreset": "linux-package" },
     { "name": "linux-arm64-package", "configurePreset": "linux-arm64-package" },
+    { "name": "linux-arm-package", "configurePreset": "linux-arm-package" },
     { "name": "windows-package", "configurePreset": "windows-package" },
     { "name": "macos-package", "configurePreset": "macos-package" },
     { "name": "ios-package", "configurePreset": "ios-package" },

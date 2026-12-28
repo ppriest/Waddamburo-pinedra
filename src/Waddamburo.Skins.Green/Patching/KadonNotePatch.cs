@@ -21,24 +21,35 @@ public static class KadonNotePatch
     public static int CopiesAt(LumenMovieContent content) => content.Textures.Length / 2;
 
     /// <summary>Appends the purple copies (from the textures as they are now: an upscale when one was swapped in).</summary>
-    /// <returns>The copies' pixels.</returns>
+    /// <returns>The copies' pixels (none when the movie <see cref="LumenMovieContent.DefersPixels"/>).</returns>
     public static IReadOnlyList<byte[]> Apply(LumenMovieContent content)
     {
         var own = content.Textures;
+        if (content.DefersPixels)
+        {
+            content.Replace(content.Definition, [.. own, .. own.Select((texture, index) =>
+                new LumenTextureContent(own.Length + index, texture.Width, texture.Height, []) { Later = () => purple(texture) })]);
+            return [];
+        }
         var copies = new byte[own.Length][];
         var textures = ImmutableArray.CreateBuilder<LumenTextureContent>(own.Length * 2);
         textures.AddRange(own);
         for (var index = 0; index < own.Length; index++)
         {
-            var source = own[index].Pixels();
-            var pixels = copies[index] = (byte[])source.Clone();
-            Recolour(pixels);
+            var pixels = copies[index] = purple(own[index]);
             // An upscale's Width/Height are already its own (larger) size.
             textures.Add(new LumenTextureContent(own.Length + index, own[index].Width, own[index].Height,
                 ImmutableCollectionsMarshal.AsImmutableArray(pixels)));
         }
         content.Replace(content.Definition, textures.MoveToImmutable());
         return copies;
+    }
+
+    private static byte[] purple(LumenTextureContent texture)
+    {
+        var pixels = (byte[])texture.Pixels().Clone();
+        Recolour(pixels);
+        return pixels;
     }
 
     /// <summary>

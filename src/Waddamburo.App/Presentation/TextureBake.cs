@@ -84,8 +84,8 @@ internal sealed class TextureBake
         {
             // Nijiiro's movies under their full path (every other reads as one of lumenRoot).
             // Each frontend has its own upscaling setting, so a bake covers the one in use only.
-            var archives = usedMovies(tool).Where(movie => isNulm(movie.Archive) == (nulmRoot is not null))
-                .Concat(nulmRoot is null ? knownMovies(skin, lumenRoot) : nijiiroMovies(nulmRoot))
+            var archives = UsedMovies(tool.UsedListPath).Where(movie => isNulm(movie.Archive) == (nulmRoot is not null))
+                .Concat(nulmRoot is null ? KnownMovies(skin, lumenRoot) : nijiiroMovies(nulmRoot))
                 .Select(movie => isNulm(movie.Archive) ? (Archive: Path.Combine(nulmRoot ?? "", movie.Archive), Movie: "") : movie)
                 .Distinct()
                 .Where(movie => File.Exists(Path.Combine(lumenRoot, movie.Archive)) && !skin.IsPixelArt(movie.Archive))
@@ -197,9 +197,10 @@ internal sealed class TextureBake
         }
     }
 
-    private static IEnumerable<(string Archive, string Movie)> usedMovies(UpscaleTool tool) =>
-        File.Exists(tool.UsedListPath)
-            ? File.ReadAllLines(tool.UsedListPath).Select(static line => line.Split('|'))
+    /// <summary>The movies the game has loaded (the upscale cache's used.txt).</summary>
+    public static IEnumerable<(string Archive, string Movie)> UsedMovies(string usedListPath) =>
+        File.Exists(usedListPath)
+            ? File.ReadAllLines(usedListPath).Select(static line => line.Split('|'))
                 .Where(static parts => parts.Length == 2).Select(static parts => (parts[0], parts[1]))
             : [];
 
@@ -211,7 +212,8 @@ internal sealed class TextureBake
                 .Select(file => (Path.GetRelativePath(nulmRoot, file).Replace('\\', '/'), ""))
             : [];
 
-    private static IEnumerable<(string Archive, string Movie)> knownMovies(ISkin skin, string lumenRoot)
+    /// <summary>The fixed scenes' movies and every gameplay part a random mix may pick.</summary>
+    public static IEnumerable<(string Archive, string Movie)> KnownMovies(ISkin skin, string lumenRoot)
     {
         var layout = GameplaySceneComposition.LoadLayout(lumenRoot);
         var gameplay = new SceneId("gameplay");

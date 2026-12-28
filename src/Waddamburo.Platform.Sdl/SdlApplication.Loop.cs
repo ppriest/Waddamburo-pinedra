@@ -34,7 +34,7 @@ public sealed unsafe partial class SdlApplication
         set
         {
             field = value;
-            if (value) BgfxSupport.SetVsync(false); // ponytail: stays off after; only headless runs use it
+            if (value) _renderer!.SetVsync(false); // ponytail: stays off after; only headless runs use it
         }
     }
 
@@ -89,6 +89,9 @@ public sealed unsafe partial class SdlApplication
             else if (currentEvent.type == (uint)SDL_EventType.SDL_EVENT_GAMEPAD_ADDED)
                 addPad(currentEvent.gdevice.which);
         }
+        escape |= pinedraEscape();
+        if (pinedraCoreGone())
+            open = false;
         if (_renderer!.TryAcquireSwapchain())
             _renderer.Present(frame);
         return open;
@@ -211,6 +214,7 @@ public sealed unsafe partial class SdlApplication
             delivered = true;
         }
         Action tickAction = tick;
+        Action<SdlInput, ulong>? pinedraPress = _pinedraInput is null ? null : press;
         _quitRequested = false;
         _pixelSize = null; // re-query on loop entry in case fullscreen/HiDPI negotiated during boot
         while (running && !_quitRequested && (frameLimit is null || renderedFrames < frameLimit))
@@ -536,6 +540,10 @@ public sealed unsafe partial class SdlApplication
                     }
                 }
             }
+            if (pinedraCoreGone())
+                running = false;
+            if (pinedraPress is not null)
+                takePinedraInput(pinedraPress);
             repeatHeld(pendingPresses);
             // MIDI arrives on its own threads, focused or not: the background's hits are dropped.
             while (MidiInput.TryTake(out var note))
@@ -716,7 +724,7 @@ public sealed unsafe partial class SdlApplication
             _ticks += ticks;
             _buildMs += build.TotalMilliseconds;
             _presentMs += (render - build).TotalMilliseconds;
-            var stats = Bgfx.bgfx.get_stats();
+            var stats = GlRenderDevice.Requested ? null : Bgfx.bgfx.get_stats();
             if (stats is not null)
             {
                 static double ms(long ticks, long frequency) => frequency == 0 ? 0 : ticks * 1000.0 / frequency;

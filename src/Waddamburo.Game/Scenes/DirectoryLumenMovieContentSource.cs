@@ -31,6 +31,18 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
     /// <summary>BC1/BC3 textures stay compressed (the renderer draws them): see <see cref="LumenMovieContent.Load"/>.</summary>
     public bool KeepCompressed { get; set; }
 
+    /// <summary>Textures are made ahead for the renderer: see <see cref="LumenMovieContent.DefersPixels"/>.</summary>
+    public bool DeferPixels { get; set; }
+
+    /// <summary>Called when <see cref="Prefetch"/> starts on another scene's movies.</summary>
+    public Action? Prefetching { get; set; }
+
+    /// <summary>
+    /// Called with an archive's movie (archive, movie) and its textures as they are there, before the movie itself is decoded;
+    /// any thread.
+    /// </summary>
+    public Action<string, string, IReadOnlyList<LumenTextureContent>>? TexturesKnown { get; set; }
+
     /// <summary>Called with every movie a scene loads (archive, movie); any thread.</summary>
     public Action<string, string>? Loaded { get; set; }
 
@@ -175,6 +187,7 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
     /// </summary>
     public void Prefetch(IEnumerable<(string ArchiveId, string MovieId)> movies)
     {
+        Prefetching?.Invoke();
         var fresh = new ConcurrentDictionary<(string ArchiveId, string MovieId), Task<LumenMovieContent>>();
         var archives = new List<(string ArchiveId, string MovieId)>();
         // Packages: their SVGs drawn on a worker (at the pixel density of now), so the switch to them does not stall.
@@ -194,10 +207,10 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
                 archives.Add(movie);
         foreach (var archive in archives.GroupBy(static movie => movie.ArchiveId))
         {
-            var opened = Task.Run(() => DdpArchive.OpenFile(resolveArchivePath(archive.Key), _limits));
+            var opened = Task.Run(() => open(resolveArchivePath(archive.Key)));
             foreach (var movie in archive)
                 fresh[movie] = opened.ContinueWith(
-                    task => decoded(archive.Key, LumenMovieContent.Load(task.GetAwaiter().GetResult().OpenMovie(movie.MovieId), _limits, KeepCompressed)),
+                    task => decoded(archive.Key, load(archive.Key, task.GetAwaiter().GetResult(), movie.MovieId)),
                     CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
         _prefetched = fresh;
@@ -225,9 +238,8 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
             return Task.FromResult(LumenMovieContent.Placeholder(movieId, slot));
         }
         if (_warmArchive is not { } last || last.ArchiveId != archiveId)
-            _warmArchive = last = (archiveId, Task.Run(() => DdpArchive.OpenFile(resolveArchivePath(archiveId), _limits)));
-        return last.Archive.ContinueWith(task => decoded(archiveId,
-                LumenMovieContent.Load(task.GetAwaiter().GetResult().OpenMovie(movieId), _limits, KeepCompressed)),
+            _warmArchive = last = (archiveId, Task.Run(() => open(resolveArchivePath(archiveId))));
+        return last.Archive.ContinueWith(task => decoded(archiveId, load(archiveId, task.GetAwaiter().GetResult(), movieId)),
             CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
     }
 
@@ -357,11 +369,11 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
             var reused = _archives.TryGetValue(archivePath, out var archive);
             if (!reused)
             {
-                archive = DdpArchive.OpenFile(archivePath, owner._limits);
+                archive = owner.open(archivePath);
                 _archives.Add(archivePath, archive);
             }
             var read = profile ? Stopwatch.GetTimestamp() : 0;
-            var parsed = LumenMovieContent.Load(archive!.OpenMovie(movieId), owner._limits, owner.KeepCompressed);
+            var parsed = owner.load(archiveId, archive!, movieId);
             var parsedAt = profile ? Stopwatch.GetTimestamp() : 0;
             var content = owner.decoded(archiveId, parsed);
             if (profile)
@@ -377,6 +389,18 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
         }
 
         public void Dispose() => _archives.Clear();
+    }
+
+    private LumenMovieContent load(string archiveId, DdpArchive archive, string movieId) =>
+        LumenMovieContent.Load(archive.OpenMovie(movieId), _limits, KeepCompressed, DeferPixels,
+            TexturesKnown is { } known ? textures => known(archiveId, movieId, textures) : null);
+
+    private DdpArchive open(string path)
+    {
+        var archive = DdpArchive.OpenFile(path, _limits);
+        if (DeferPixels)
+            archive.ReadsHeadersOnly();
+        return archive;
     }
 
     private string resolveArchivePath(string archiveId, string? movieId = null)

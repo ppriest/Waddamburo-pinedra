@@ -10,23 +10,24 @@ namespace Waddamburo.Platform.Sdl.Media;
 // that pull the mix (WASAPI exclusive, ASIO) keep Render.
 public sealed partial class AudioMixer
 {
-    // How far ahead streams are kept queued: past the longest pause expected (a Switch's scene-switch collections take
-    // up to ~1.2 s). Sources that follow the game live (scrubbing a review) keep only a few periods.
-    private static readonly TimeSpan StreamAhead = TimeSpan.FromSeconds(PlatformInfo.IsSwitch ? 2 : PlatformInfo.IsMobile ? 1 : 0.5);
+    // How far ahead streams are kept queued (the output says). Sources that follow the game live (scrubbing a review)
+    // keep only a few periods.
+    private TimeSpan _streamAhead;
     private const int LiveAheadFrames = 2048;
     private const int ReadFrames = 4096;
 
-    private Func<VoiceChannel>? _createStream;
+    private Func<IVoiceChannel>? _createStream;
     private readonly List<DeviceVoice> _deviceVoices = [];
     private float[] _scratch = [];
     private long _lastPump;
 
     /// <summary>Plays every sound on a device stream of its own (null: back to <see cref="Render"/>, the output changes).</summary>
-    public void UseDeviceVoices(Func<VoiceChannel>? create)
+    public void UseDeviceVoices(Func<IVoiceChannel>? create, TimeSpan ahead = default)
     {
         lock (_gate)
         {
             _createStream = create;
+            _streamAhead = ahead;
             foreach (var voice in _deviceVoices)
                 release(voice);
             _deviceVoices.Clear();
@@ -111,11 +112,13 @@ public sealed partial class AudioMixer
     }
 
     private long aheadFrames(DeviceVoice voice, TimeSpan? ahead) => voice.Live ? LiveAheadFrames
-        : (long)(Math.Max(StreamAhead.TotalSeconds, ahead?.TotalSeconds ?? 0) * Format.SampleRate);
+        : (long)(Math.Max(_streamAhead.TotalSeconds, ahead?.TotalSeconds ?? 0) * Format.SampleRate);
 
     private void fill(DeviceVoice voice, long target)
     {
         var channels = Format.Channels;
+        if (_scratch.Length < ReadFrames * channels)
+            _scratch = new float[ReadFrames * channels];
         if (voice.Clip is { } clip)
         {
             if (!voice.Loop)
@@ -123,7 +126,7 @@ public sealed partial class AudioMixer
                 // Whole, once: SDL holds it from here.
                 if (voice.ClipPosition < clip.FrameCount)
                 {
-                    voice.Stream.Put(clip.Samples[(voice.ClipPosition * channels)..]);
+                    clip.PutInto(voice.Stream, voice.ClipPosition);
                     voice.ClipPosition = clip.FrameCount;
                 }
                 voice.Ended = true;
@@ -135,7 +138,7 @@ public sealed partial class AudioMixer
                 if (voice.ClipPosition >= loopEnd)
                     voice.ClipPosition = loopStart;
                 var frames = Math.Min(loopEnd - voice.ClipPosition, ReadFrames);
-                var slice = clip.Samples.Slice(voice.ClipPosition * channels, frames * channels);
+                var slice = clip.Frames(voice.ClipPosition, frames, _scratch);
                 voice.Stream.Put(slice);
                 voice.RecordMonitor(slice, channels);
                 voice.ClipPosition += frames;
@@ -143,8 +146,6 @@ public sealed partial class AudioMixer
             return;
         }
         var source = voice.Source!;
-        if (_scratch.Length < ReadFrames * channels)
-            _scratch = new float[ReadFrames * channels];
         while (!voice.Ended && (long)voice.Stream.QueuedFrames < target)
         {
             var samples = source.Read(_scratch.AsSpan(0, ReadFrames * channels));
@@ -197,18 +198,13 @@ public sealed partial class AudioMixer
             var start = played - monoDestination.Length;
             if (voice.Clip is { } clip && !voice.Loop)
             {
-                var samples = clip.Samples;
                 var frameCount = clip.FrameCount;
                 for (var i = 0; i < monoDestination.Length; i++)
                 {
                     var frame = start + i;
                     if (frame < 0 || frame >= frameCount)
                         continue;
-                    var offset = (int)frame * channels;
-                    var mono = 0f;
-                    for (var ch = 0; ch < channels; ch++)
-                        mono += samples[offset + ch];
-                    monoDestination[i] += mono * invChannels * gain;
+                    monoDestination[i] += clip.MonoAt((int)frame) * invChannels * gain;
                 }
                 contributed = true;
             }
@@ -227,7 +223,7 @@ public sealed partial class AudioMixer
         voice.ReleaseMonitor();
     }
 
-    private sealed class DeviceVoice(AudioPlaybackHandle handle, AudioBus bus, float volume, VoiceChannel stream, AudioClip? clip,
+    private sealed class DeviceVoice(AudioPlaybackHandle handle, AudioBus bus, float volume, IVoiceChannel stream, AudioClip? clip,
         bool loop, IAudioStreamSource? source, bool live)
     {
         // Power-of-2 ring buffer (~2.7s at 48 kHz) covering desktop/mobile/Switch StreamAhead for music FFT monitoring.
@@ -243,7 +239,7 @@ public sealed partial class AudioMixer
         public AudioPlaybackHandle Handle { get; } = handle;
         public AudioBus Bus { get; } = bus;
         public float Volume { get; } = volume;
-        public VoiceChannel Stream { get; } = stream;
+        public IVoiceChannel Stream { get; } = stream;
         public AudioClip? Clip { get; } = clip;
         public bool Loop { get; } = loop;
         public IAudioStreamSource? Source { get; } = source;

@@ -24,6 +24,15 @@ internal sealed unsafe class SampleMemory<T> : IDisposable where T : unmanaged
     /// <summary>Whatever was there before until written.</summary>
     public Span<T> Span => new(_samples, Length);
 
+    /// <summary>A copy of another length: longer ones keep the end unwritten.</summary>
+    public SampleMemory<T> Resized(int length)
+    {
+        var other = new SampleMemory<T>(length);
+        Span[..Math.Min(length, Length)].CopyTo(other.Span);
+        GC.KeepAlive(this);
+        return other;
+    }
+
     public void Dispose()
     {
         free();

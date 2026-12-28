@@ -58,10 +58,18 @@ public sealed class LumenMovieContent
     /// slices of the archive's buffer (<see cref="LumenTextureContent.Blocks"/>, alive until uploaded): no decode,
     /// no copy, a quarter of the memory.
     /// <see cref="LumenTextureContent.Pixels"/> decodes one when pixels are needed.</param>
-    public static LumenMovieContent Load(DdpMovieView movie, ParserLimits? limits = null, bool keepCompressed = false)
+    /// <param name="deferPixels"><see cref="DefersPixels"/>: other textures are decoded only when asked for.</param>
+    /// <param name="texturesKnown">Called with the textures as they are in the archive, before the movie is decoded.</param>
+    public static LumenMovieContent Load(DdpMovieView movie, ParserLimits? limits = null, bool keepCompressed = false, bool deferPixels = false,
+        Action<IReadOnlyList<LumenTextureContent>>? texturesKnown = null)
     {
         ArgumentNullException.ThrowIfNull(movie);
         var parserLimits = limits ?? ParserLimits.Default;
+        // The movie and its textures' headers, asked for at once: read one by one each waits for a slow disk (an SD card).
+        MappedFileMemory.WillNeed(movie.Data);
+        if (deferPixels)
+            foreach (var view in movie.Textures)
+                MappedFileMemory.WillNeed(view.Data[..Math.Min(view.Data.Length, 512)]);
         var textures = ImmutableArray.CreateBuilder<LumenTextureContent>(movie.Textures.Length);
         foreach (var view in movie.Textures)
         {
@@ -73,8 +81,10 @@ public sealed class LumenMovieContent
                     view.Entry.Offset);
             }
             textures.Add(LumenTextureContent.FromNut(view.Entry.Index - movie.Entry.TextureBegin, pack.Textures[0],
-                keepCompressed, parserLimits));
+                keepCompressed, parserLimits, deferPixels));
         }
+
+        texturesKnown?.Invoke(textures);
 
         // The movie keeps a copy of its own LMB bytes: its records slice what they parse, and a slice of the
         // archive would keep the whole archive (textures and other movies) alive as long as the movie.
@@ -88,8 +98,14 @@ public sealed class LumenMovieContent
             // The raw records stay behind: kept movies held ~640k of them (and their bytes) for the GC to walk, unread.
             semantic.Value with { RawFile = null, UninterpretedRecords = [] },
             textures.MoveToImmutable(),
-            semantic.Diagnostics);
+            semantic.Diagnostics) { DefersPixels = deferPixels };
     }
+
+    /// <summary>
+    /// Pixels are made only when asked for (<see cref="LumenTextureContent.Later"/>), by the load and by the patches that
+    /// recolour: for a renderer whose textures were made ahead, which replace nearly all of them unread.
+    /// </summary>
+    public bool DefersPixels { get; private init; }
 
     /// <summary>
     /// A loose x64 Lumen movie (<c>*.nulm</c>) with its companion <c>*.nutexb</c> texture array (if present).
@@ -690,12 +706,12 @@ public sealed class LumenMovieContent
 
     /// <summary>Releases decoded pixels after a renderer has uploaded every texture.</summary>
     public void ReleaseDecodedTexturePixels() =>
-        Textures = [.. Textures.Select(static texture => texture with { Rgba8 = [], Bc7 = default, Blocks = default })];
+        Textures = [.. Textures.Select(static texture => texture with { Rgba8 = [], Bc7 = default, Blocks = default, Prepared = default, Later = null })];
 
     /// <summary>Every texture as RGBA pixels (a patch that edits pixels needs them all).</summary>
     public void DecodeAll() =>
-        Textures = [.. Textures.Select(static texture => texture.Blocks.IsEmpty ? texture
-            : texture with { Rgba8 = ImmutableCollectionsMarshal.AsImmutableArray(texture.Pixels()), Blocks = default })];
+        Textures = [.. Textures.Select(static texture => texture.Blocks.IsEmpty && texture.Later is null ? texture
+            : texture with { Rgba8 = ImmutableCollectionsMarshal.AsImmutableArray(texture.Pixels()), Blocks = default, Later = null })];
 
     private UInt128[]? _hashes;
     private bool[]? _tiled;
@@ -737,10 +753,19 @@ public sealed class LumenMovieContent
     // telling ~11k game textures apart.
     public static UInt128 Hash(LumenTextureContent texture)
     {
+        if (!texture.Prepared.IsEmpty)
+            return texture.PreparedHash != 0 ? texture.PreparedHash : Hash(texture.Width, texture.Height, 9, texture.Prepared.Span);
         var kind = !texture.Bc7.IsEmpty ? 1UL : !texture.Blocks.IsEmpty ? 2UL + (ulong)texture.BlockFormat : 8UL;
-        var data = kind == 1 ? texture.Bc7.Span : kind == 8 ? texture.Rgba8.AsSpan() : texture.Blocks.Span;
+        var data = kind == 1 ? texture.Bc7.Span : kind != 8 ? texture.Blocks.Span
+            : texture.Later is null ? texture.Rgba8.AsSpan() : texture.Pixels();
+        return Hash(texture.Width, texture.Height, kind, data);
+    }
+
+    /// <summary>The hash of a picture's data (<paramref name="kind"/>: how it is stored); never zero.</summary>
+    public static UInt128 Hash(int width, int height, ulong kind, ReadOnlySpan<byte> data)
+    {
         const ulong p1 = 0x9E3779B97F4A7C15, p2 = 0xC2B2AE3D27D4EB4F;
-        ulong a = p1 ^ ((ulong)(uint)texture.Width << 32 | (uint)texture.Height), b = p2 ^ (kind << 56 | (ulong)(uint)data.Length);
+        ulong a = p1 ^ ((ulong)(uint)width << 32 | (uint)height), b = p2 ^ (kind << 56 | (ulong)(uint)data.Length);
         var words = MemoryMarshal.Cast<byte, ulong>(data);
         foreach (var word in words)
         {
@@ -806,10 +831,48 @@ public sealed record LumenTextureContent(
     public string? UpscaleKey { get; init; }
 
     /// <summary>
+    /// RGBA made ahead of time for the renderer at hand (the OpenGL 1.x bake: powers of two, a slice of its mapped
+    /// pack); empty otherwise. <see cref="Width"/> and <see cref="Height"/> are its size: fewer bytes than that takes
+    /// are packed (<see cref="Lz4Block"/>).
+    /// </summary>
+    public ReadOnlyMemory<byte> Prepared { get; init; }
+
+    /// <summary>Writes <see cref="Prepared"/>'s pixels, unpacked, to <paramref name="pixels"/> (their exact size; any thread).</summary>
+    public void PreparedPixels(Span<byte> pixels)
+    {
+        if (Prepared.Length == pixels.Length)
+            Prepared.Span.CopyTo(pixels);
+        else if (!Lz4Block.TryUnpack(Prepared.Span, pixels))
+        {
+            Console.Error.WriteLine($"Texture {Index} ({Width}x{Height}) is damaged in the texture pack: left out.");
+            pixels.Clear();
+        }
+        // A slice of a mapped pack, which its span alone does not keep mapped.
+        GC.KeepAlive(this);
+    }
+
+    /// <summary>
+    /// <see cref="Prepared"/>'s hash (<see cref="LumenMovieContent.Hash(LumenTextureContent)"/>) when whoever made it
+    /// knows it: reading the pixels to hash them would load them all from the pack's file. Zero: not known.
+    /// </summary>
+    public UInt128 PreparedHash { get; init; }
+
+    /// <summary>
+    /// Makes the pixels, when <see cref="Rgba8"/> and the rest are empty: a texture that most likely never shows as it is
+    /// (<see cref="LumenMovieContent.DefersPixels"/>). Called at each <see cref="Pixels"/>.
+    /// </summary>
+    public Func<byte[]>? Later { get; init; }
+
+    /// <summary>
     /// One NUT texture: its BC1/BC3 blocks as they are when <paramref name="keepCompressed"/> (and whole blocks),
     /// RGBA otherwise. Movies' textures and the game's nutdata art alike.
     /// </summary>
-    public static LumenTextureContent FromNut(int index, NutTexture texture, bool keepCompressed, ParserLimits? limits = null)
+    /// <param name="index">Its place in the movie.</param>
+    /// <param name="texture">The texture as its file has it.</param>
+    /// <param name="keepCompressed">Whole BC1/BC3 blocks stay as they are.</param>
+    /// <param name="limits">Parser limits (the defaults when null).</param>
+    /// <param name="defer">The decoding waits until the pixels are asked for (<see cref="Later"/>).</param>
+    public static LumenTextureContent FromNut(int index, NutTexture texture, bool keepCompressed, ParserLimits? limits = null, bool defer = false)
     {
         if (keepCompressed && texture.Format is NutPixelFormat.Bc1 or NutPixelFormat.Bc3
             && texture.Width % 4 == 0 && texture.Height % 4 == 0)
@@ -820,6 +883,17 @@ public sealed record LumenTextureContent(
                 return new LumenTextureContent(index, texture.Width, texture.Height, [])
                     { Blocks = texture.Data[..length], BlockFormat = format };
         }
+        if (defer)
+            return new LumenTextureContent(index, texture.Width, texture.Height, [])
+            {
+                Later = () =>
+                {
+                    MappedFileMemory.WillNeed(texture.Data);
+                    var pixels = NutTextureDecoder.DecodeRgba8(texture, limits ?? ParserLimits.Default);
+                    GC.KeepAlive(texture); // (its data may be a slice of a mapped archive: see Pixels)
+                    return pixels;
+                },
+            };
         return new LumenTextureContent(index, texture.Width, texture.Height,
             ImmutableCollectionsMarshal.AsImmutableArray(NutTextureDecoder.DecodeRgba8(texture, limits ?? ParserLimits.Default)));
     }
@@ -828,15 +902,23 @@ public sealed record LumenTextureContent(
     public static Func<ReadOnlyMemory<byte>, int, int, byte[]>? Bc7Decoder { get; set; }
 
     /// <summary>
-    /// The texture's RGBA pixels: <see cref="Rgba8"/> itself, or decoded (a new array) from <see cref="Blocks"/> or
-    /// from <see cref="Bc7"/> (an upscale, at its own size).
+    /// The texture's RGBA pixels: <see cref="Rgba8"/> itself, or a new array: <see cref="Prepared"/>'s, or decoded from
+    /// <see cref="Blocks"/> or from <see cref="Bc7"/> (an upscale, at its own size).
     /// </summary>
     public byte[] Pixels()
     {
         if (!Rgba8.IsDefaultOrEmpty)
             return ImmutableCollectionsMarshal.AsArray(Rgba8)!;
+        if (!Prepared.IsEmpty)
+        {
+            var unpacked = new byte[checked(Width * Height * 4)];
+            PreparedPixels(unpacked);
+            return unpacked;
+        }
         if (!Bc7.IsEmpty && Bc7Decoder is { } decode)
             return decode(Bc7, Width, Height);
+        if (Blocks.IsEmpty && Later is { } make)
+            return make();
         if (Blocks.IsEmpty)
             throw new InvalidOperationException($"Texture {Index} has no pixels to decode.");
         var pixels = BlockFormat == LumenBlockFormat.Bc1

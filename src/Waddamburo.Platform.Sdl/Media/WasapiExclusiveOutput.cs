@@ -25,6 +25,54 @@ public interface IAudioOutput : IDisposable
     string Diagnostics => "";
 }
 
+/// <summary>An output that mixes on a native thread: each sound plays on a stream of its own (see <see cref="AudioMixer"/>'s device voices).</summary>
+public interface IVoiceAudioOutput : IAudioOutput
+{
+    /// <summary>How far ahead a sound's stream is kept queued: past the longest pause of every managed thread.</summary>
+    TimeSpan StreamAhead { get; }
+
+    IDirectVoice CreateDirectVoice();
+
+    IVoiceChannel CreateVoiceStream();
+}
+
+/// <summary>One sound at a time, heard at the next device buffer.</summary>
+public interface IDirectVoice
+{
+    bool IsPlaying { get; }
+
+    /// <summary>Starts <paramref name="samples"/> times <paramref name="gain"/>, over what is left of the previous sound. A voice only ever gets one clip's.</summary>
+    void Play(ReadOnlySpan<float> samples, float gain);
+
+    void Play(AudioClip clip, float gain) => Play(clip.Samples, gain);
+
+    /// <summary>Ends the sound, fading what is left of it out over <paramref name="fadeFrames"/> (0 = cut).</summary>
+    void FadeOut(int fadeFrames);
+}
+
+/// <summary>A device stream playing one sound.</summary>
+public interface IVoiceChannel
+{
+    /// <summary>Frames put in so far.</summary>
+    ulong SubmittedFrames { get; }
+
+    /// <summary>Frames put in that are not mixed yet.</summary>
+    ulong QueuedFrames { get; }
+
+    void Put(ReadOnlySpan<float> interleavedSamples);
+
+    /// <summary>The same for 16-bit samples, each times <paramref name="scale"/>: an output whose format has <see cref="SdlAudioFormat.Pcm16Clips"/> takes them.</summary>
+    void Put(ReadOnlySpan<short> interleavedSamples, float scale) => throw new NotSupportedException();
+
+    /// <summary>Applied as the stream is mixed: a change reaches what is already queued.</summary>
+    float Gain { get; set; }
+
+    /// <summary>A paused stream keeps what is queued and resumes from there.</summary>
+    bool Paused { get; set; }
+
+    void Destroy();
+}
+
 /// <summary>An output whose device asks for each buffer (WASAPI exclusive, ASIO): the mix runs on its thread.</summary>
 public interface IPullAudioOutput : IAudioOutput
 {

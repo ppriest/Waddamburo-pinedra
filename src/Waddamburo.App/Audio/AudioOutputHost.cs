@@ -107,6 +107,13 @@ internal sealed class AudioOutputHost(GameShell shell) : IDisposable
     private static bool tryOpen(ArcadeSettings settings, out IAudioOutput output, out string problem)
     {
         problem = "";
+        // The MiSTer: its own sound device (SDL3 has no driver for it), whatever the settings ask for.
+        if (MrAudioOutput.TryOpen() is { } mister)
+        {
+            Console.WriteLine($"Audio: {mister.Driver}, {1000.0 * mister.DeviceQueuedFrames / mister.Format.SampleRate:0.#} ms in the device (PND_AUDIO_MS).");
+            output = mister;
+            return true;
+        }
         if (settings.AudioOutput == AudioOutputMode.Asio && OperatingSystem.IsWindows())
         {
             try

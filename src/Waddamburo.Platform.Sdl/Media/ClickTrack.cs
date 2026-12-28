@@ -10,6 +10,7 @@ public sealed class ClickTrack(SdlAudioFormat format, TimeSpan interval, AudioCl
 {
     private readonly long _beatFrames = (long)Math.Round(interval.TotalSeconds * format.SampleRate);
     private readonly long _longestClip = Math.Max(accent.FrameCount, beat.FrameCount);
+    private readonly float[] _accent = accent.Samples.ToArray(), _beat = beat.Samples.ToArray();
     private long _position;
     private long _audibleFrom = long.MaxValue;
 
@@ -45,12 +46,12 @@ public sealed class ClickTrack(SdlAudioFormat format, TimeSpan interval, AudioCl
             var start = index * _beatFrames;
             if (start < audibleFrom)
                 continue;
-            var clip = index % beatsPerBar == 0 ? accent : beat;
+            var clip = index % beatsPerBar == 0 ? _accent : _beat;
             var from = Math.Max(start, _position);
-            var to = Math.Min(start + clip.FrameCount, end);
+            var to = Math.Min(start + clip.Length / channels, end);
             if (from >= to)
                 continue;
-            var source = clip.Samples.Slice((int)(from - start) * channels, (int)(to - from) * channels);
+            var source = clip.AsSpan((int)(from - start) * channels, (int)(to - from) * channels);
             var destination = interleavedDestination.Slice((int)(from - _position) * channels, source.Length);
             for (var sample = 0; sample < source.Length; sample++)
                 destination[sample] += source[sample];

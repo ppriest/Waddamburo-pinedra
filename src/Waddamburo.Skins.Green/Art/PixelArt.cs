@@ -51,6 +51,15 @@ public static class PixelArt
     /// <summary>Every texture of a movie enlarged by whole pixels; <paramref name="made"/> hears each new one.</summary>
     public static void Enlarge(Waddamburo.Game.LumenMovieContent content, Action<byte[]> made)
     {
+        if (content.DefersPixels)
+        {
+            content.ReplaceTextures((texture, _) => factor(texture.Width, texture.Height) is var times && times < 2 ? texture : texture with
+            {
+                Width = texture.Width * times, Height = texture.Height * times, Rgba8 = [], Blocks = default,
+                Later = () => Enlarge(texture.Width, texture.Height, texture.Pixels()).Rgba,
+            });
+            return;
+        }
         content.DecodeAll();
         content.ReplaceTextures((texture, _) =>
         {
@@ -62,10 +71,12 @@ public static class PixelArt
         });
     }
 
+    private static int factor(int width, int height) => Math.Min(MaxFactor, MaxSide / Math.Max(1, Math.Max(width, height)));
+
     /// <summary>The pixels enlarged by a whole factor (nearest neighbour); the same array when no factor above 1 fits.</summary>
     public static (int Width, int Height, byte[] Rgba) Enlarge(int width, int height, byte[] rgba)
     {
-        var factor = Math.Min(MaxFactor, MaxSide / Math.Max(1, Math.Max(width, height)));
+        var factor = PixelArt.factor(width, height);
         if (factor < 2)
             return (width, height, rgba);
         var (outWidth, outHeight) = (width * factor, height * factor);

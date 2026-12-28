@@ -42,7 +42,7 @@ public sealed class SdlAudioDeviceTests
         Assert.True(voice.IsPlaying);
         voice.Play(samples, 0.5f); // over the paused device's unplayed first copy
         Assert.True(voice.IsPlaying);
-        voice.Stop(0);
+        voice.FadeOut(0);
         Assert.False(voice.IsPlaying);
     }
 

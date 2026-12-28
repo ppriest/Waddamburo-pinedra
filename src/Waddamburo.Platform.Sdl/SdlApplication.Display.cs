@@ -70,10 +70,10 @@ public sealed unsafe partial class SdlApplication
     {
         ensureOwnerThread();
         ObjectDisposedException.ThrowIf(_disposed, this);
-        BgfxSupport.SetVsync(display.Vsync);
+        _renderer!.SetVsync(display.Vsync);
         BgfxSupport.SetFrameLatency(display.FrameLatency);
         _frameInterval = display.FpsCap > 0 ? Stopwatch.Frequency / display.FpsCap : 0;
-        _renderer!.Letterbox = (display.LetterboxSize, display.LetterboxX, display.LetterboxY);
+        _renderer.Letterbox = (display.LetterboxSize, display.LetterboxX, display.LetterboxY);
         _renderer.RenderHeight = display.RenderHeight;
         _renderer.FilterSharpArt = display.FilterSharpArt;
         if (_display is { } previous && previous.Fullscreen == display.Fullscreen && previous.Exclusive == display.Exclusive
@@ -97,18 +97,7 @@ public sealed unsafe partial class SdlApplication
     }
 
     /// <summary>What the game renders with and on, for a performance report.</summary>
-    public IReadOnlyList<string> DescribeRendering()
-    {
-        if (_renderer is null)
-            return [];
-        var caps = Bgfx.bgfx.get_caps();
-        var renderer = $"renderer\t{BgfxSupport.RendererName}, GPU {SystemInfo.Vendor(caps->vendorId.ToString(System.Globalization.CultureInfo.InvariantCulture))} "
-            + $"{caps->vendorId:x4}:{caps->deviceId:x4}";
-        var stats = Bgfx.bgfx.get_stats();
-        var mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(_window));
-        return [renderer, $"display\tbackbuffer {stats->width}x{stats->height}, display mode "
-            + (mode is null ? "?" : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{mode->w}x{mode->h} @ {mode->refresh_rate:F1} Hz"))];
-    }
+    public IReadOnlyList<string> DescribeRendering() => _renderer?.Describe() ?? [];
 
     // Read every frame only while the hitch trace is on; SDL keeps the mode, so the call is cheap.
     private TimeSpan refreshInterval()

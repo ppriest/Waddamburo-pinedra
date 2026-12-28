@@ -6,10 +6,13 @@ using static SDL.SDL3;
 
 namespace Waddamburo.Platform.Sdl.Rendering;
 
+/// <summary>Writes a texture's RGBA pixels, width * height * 4 bytes (any thread).</summary>
+public delegate void TexturePixels(Span<byte> pixels);
+
 public readonly record struct RgbaTextureUpload(uint Width, uint Height, ReadOnlyMemory<byte> Pixels);
 
 /// <summary>Owns bgfx resources and frame submission for one window.</summary>
-internal sealed unsafe partial class RenderDevice : IDisposable
+internal sealed unsafe partial class RenderDevice : IRenderDevice
 {
     // Prepasses (the Don targets) own views 0..ClearView-1 and run first; bgfx executes views in id order.
     internal const ushort ClearView = 16;
@@ -344,7 +347,7 @@ internal sealed unsafe partial class RenderDevice : IDisposable
         return BgfxSupport.RenderThreadReady;
     }
 
-    internal ImGuiLayer? ImGuiLayer { get; set; }
+    public ImGuiLayer? ImGuiLayer { get; set; }
 
     public RenderViewport StageViewport { get; private set; }
 

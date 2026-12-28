@@ -4,13 +4,13 @@ using static SDL.SDL3;
 
 namespace Waddamburo.Platform.Sdl;
 
-/// <summary>Owns SDL video, one window, and the bgfx renderer on the creating thread.</summary>
-/// <remarks>Split by concern: Display (stage and display modes), Textures, Input, Dialogs, Loop (Run and its frame).</remarks>
+/// <summary>Owns SDL video, one window, and its renderer (bgfx, or OpenGL 1.x for Pinedra) on the creating thread.</summary>
+/// <remarks>Split by concern: Display (stage and display modes), Textures, Input, Dialogs, Loop (Run and its frame), Pinedra (the MiSTer).</remarks>
 public sealed unsafe partial class SdlApplication : IDisposable
 {
     private readonly int _ownerThreadId;
     private SDL_Window* _window;
-    private RenderDevice? _renderer;
+    private IRenderDevice? _renderer;
     private bool _bgfxInitialized;
     private bool _sdlInitialized;
     private bool _disposed;
@@ -50,6 +50,8 @@ public sealed unsafe partial class SdlApplication : IDisposable
 
         try
         {
+            var gl = GlRenderDevice.Requested;
+            var pinedra = gl ? loadPinedra(ref width, ref height) : null;
             // Linux: the app id is the Wayland app_id / X11 class, which desktops match to waddamburo.desktop.
             SDL_SetAppMetadata("Waddamburo", null, "waddamburo");
             // Fingers are the touch drum's: a tap must not also arrive as a mouse click (a don in menus).
@@ -68,8 +70,9 @@ public sealed unsafe partial class SdlApplication : IDisposable
             // (SDL opening the real one too would play every press twice).
             if (PlatformInfo.IsMobile || !steamRunning())
                 SDL_SetHint("SDL_JOYSTICK_HIDAPI_STEAM", "1");
-            // Controllers are optional: without the subsystem the keyboard still plays.
-            if (!SDL_InitSubSystem(SDL_InitFlags.SDL_INIT_GAMEPAD))
+            // Controllers are optional: without the subsystem the keyboard still plays. On the MiSTer they come from
+            // Pinedra's ring, as MiSTer maps them; SDL finds some of the same devices too, and each press came twice.
+            if (_pinedraInput is null && !SDL_InitSubSystem(SDL_InitFlags.SDL_INIT_GAMEPAD))
                 Console.Error.WriteLine($"Controllers unavailable: {SDL_GetError()}");
 
             var windowFlags = highPixelDensity
@@ -79,6 +82,11 @@ public sealed unsafe partial class SdlApplication : IDisposable
                 windowFlags |= SDL_WindowFlags.SDL_WINDOW_RESIZABLE;
             if (fullscreen || PlatformInfo.IsMobile) // a phone's window is the screen (immersive: no system bars)
                 windowFlags |= SDL_WindowFlags.SDL_WINDOW_FULLSCREEN;
+            if (gl && pinedra is null)
+            {
+                SdlGlContext.RequestAttributes();
+                windowFlags |= SDL_WindowFlags.SDL_WINDOW_OPENGL;
+            }
             _window = SDL_CreateWindow(
                 title,
                 width,
@@ -97,10 +105,15 @@ public sealed unsafe partial class SdlApplication : IDisposable
                 throw sdlFailure("query the window pixel size");
             if (SystemPriority.PreferHighPerformanceGpu() is { } gpu)
                 Console.WriteLine($"{gpu}.");
-            BgfxSupport.Initialize(_window, (uint)pixelWidth, (uint)pixelHeight, debugGpu);
-            _bgfxInitialized = true;
-            _renderer = new RenderDevice(_window, (uint)pixelWidth, (uint)pixelHeight);
-            GpuDriver = BgfxSupport.RendererName;
+            if (gl)
+                _renderer = new GlRenderDevice(pinedra is not null ? openPinedra(pinedra) : new SdlGlContext(_window));
+            else
+            {
+                BgfxSupport.Initialize(_window, (uint)pixelWidth, (uint)pixelHeight, debugGpu);
+                _bgfxInitialized = true;
+                _renderer = new RenderDevice(_window, (uint)pixelWidth, (uint)pixelHeight);
+            }
+            GpuDriver = _renderer.Name;
         }
         catch
         {
@@ -186,17 +199,19 @@ public sealed unsafe partial class SdlApplication : IDisposable
         ensureOwnerThread();
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(draw);
-        if (_renderer!.ImGuiLayer is not null)
+        if (_renderer is not RenderDevice renderer)
+            throw new NotSupportedException("The editors need the bgfx renderer.");
+        if (renderer.ImGuiLayer is not null)
             throw new InvalidOperationException("An ImGui layer is already attached.");
         var textWasActive = (bool)SDL_TextInputActive(_window);
-        var layer = new ImGuiLayer(_renderer, draw, () =>
+        var layer = new ImGuiLayer(renderer, draw, () =>
         {
-            _renderer.ImGuiLayer = null;
+            renderer.ImGuiLayer = null;
             _heldInputs.Clear();
             _pressedKeys.Clear();
             if (!textWasActive) StopTextInput();
         }, SDL_GetWindowPixelDensity(_window));
-        _renderer.ImGuiLayer = layer;
+        renderer.ImGuiLayer = layer;
         _heldInputs.Clear();
         _pressedKeys.Clear();
         if (!textWasActive) StartTextInput();
@@ -215,6 +230,7 @@ public sealed unsafe partial class SdlApplication : IDisposable
     private void disposeNativeResources()
     {
         _midi.Dispose();
+        _pinedraInput?.Dispose();
         foreach (var (_, pad) in _pads)
             if (pad != IntPtr.Zero)
                 SDL_CloseGamepad((SDL_Gamepad*)pad);

@@ -149,7 +149,7 @@ internal static class SceneTextures
     // texture list, a kept copy, a prefetch, a held frame) holds one reference per entry and gives each back with
     // Release.
     // ponytail: static and main thread only, like Upscaler.
-    private static readonly Dictionary<UInt128, RenderTextureId> _byHash = [];
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<UInt128, RenderTextureId> _byHash = new();
     private static readonly Dictionary<RenderTextureId, (UInt128 Hash, int References)> _held = [];
 
     // The SVG textures up (each drawn for the pixels a unit it was made at), and the drawing again for a resize.
@@ -241,9 +241,18 @@ internal static class SceneTextures
         return id;
     }
 
+    /// <summary>Whether a picture is on the GPU (any thread).</summary>
+    public static bool IsUp(UInt128 hash) => _byHash.ContainsKey(hash);
+
     /// <summary>How many of a movie's textures would really upload (none of their pictures is up yet).</summary>
     public static int Missing(LumenMovieContent content) =>
         Enumerable.Range(0, content.Textures.Length).Select(content.TextureHash).Distinct().Count(hash => !_byHash.ContainsKey(hash));
+
+    /// <summary>Their bytes as RGBA in power-of-two images, for the OpenGL 1.x renderer's budget.</summary>
+    public static long MissingBytes(LumenMovieContent content) =>
+        Enumerable.Range(0, content.Textures.Length).DistinctBy(content.TextureHash).Where(index => !_byHash.ContainsKey(content.TextureHash(index)))
+            .Sum(index => 4L * System.Numerics.BitOperations.RoundUpToPowerOf2((uint)content.Textures[index].Width)
+                * System.Numerics.BitOperations.RoundUpToPowerOf2((uint)content.Textures[index].Height));
 
     /// <summary>One more reference to each of these (a second holder of the same list).</summary>
     public static void Retain(IEnumerable<RenderTextureId> textures)
@@ -254,12 +263,15 @@ internal static class SceneTextures
     }
 
     /// <summary>
-    /// One texture: BC7 (an upscale) and the game's own BC1/BC3 blocks as they are, RGBA otherwise; the
-    /// originals are queued for upscaling. <c>atlas</c>: may share an atlas page (a movie texture never drawn tiled).
+    /// One texture: made ahead for the renderer (<see cref="LumenTextureContent.Prepared"/>), BC7 (an upscale) and the
+    /// game's own BC1/BC3 blocks as they are, RGBA otherwise; the originals are queued for upscaling. <c>atlas</c>: may
+    /// share an atlas page (a movie texture never drawn tiled).
     /// </summary>
     public static RenderTextureId UploadOne(SdlApplication application, LumenTextureContent texture, bool atlas = false)
     {
         var (width, height) = (checked((uint)texture.Width), checked((uint)texture.Height));
+        if (!texture.Prepared.IsEmpty)
+            return application.UploadRgba8Later(width, height, texture.PreparedPixels);
         if (!texture.Bc7.IsEmpty)
         {
             var bc7 = application.UploadBc7(width, height, texture.Bc7.Span);
@@ -305,7 +317,8 @@ internal static class SceneTextures
     {
         var profile = DiagnosticSwitches.Profile;
         var start = profile ? Stopwatch.GetTimestamp() : 0;
-        var rgbaBytes = scene.Textures.Sum(static texture => (long)texture.Rgba8.Length + texture.Bc7.Length + texture.Blocks.Length);
+        var rgbaBytes = scene.Textures.Sum(static texture =>
+            (long)texture.Rgba8.Length + texture.Bc7.Length + texture.Blocks.Length + texture.Prepared.Length);
         var uploaded = scene.Layers.SelectMany(layer => uploadedAhead?.Invoke(layer.Content) ?? Upload(application, layer.Content))
             .ToArray();
         if (profile)
@@ -334,7 +347,7 @@ internal static class SceneTextures
                     continue;
                 }
                 _held.Remove(texture);
-                _byHash.Remove(held.Hash);
+                _byHash.TryRemove(held.Hash, out _);
             }
             _svgs.Remove(texture);
             application.ReleaseTexture(texture);

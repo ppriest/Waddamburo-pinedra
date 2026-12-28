@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace Waddamburo.Platform.Sdl.Media;
 
 /// <summary>
@@ -37,11 +39,13 @@ public sealed class DecodingClipSource(SdlAudioFormat format, Task<AudioClip> de
                     break;
                 _position = clip.LoopRegion?.StartFrame ?? 0;
             }
-            var samples = clip.Samples[(_position * Format.Channels)..(end * Format.Channels)];
-            var count = Math.Min(samples.Length, interleavedDestination.Length - written);
-            samples[..count].CopyTo(interleavedDestination[written..]);
-            written += count;
-            _position += count / Format.Channels;
+            var destination = interleavedDestination[written..];
+            var count = Math.Min(end - _position, destination.Length / Format.Channels);
+            var samples = clip.Frames(_position, count, destination);
+            if (!Unsafe.AreSame(in samples[0], in destination[0]))
+                samples.CopyTo(destination);
+            written += samples.Length;
+            _position += count;
         }
         return written;
     }

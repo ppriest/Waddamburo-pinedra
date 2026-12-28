@@ -4,13 +4,14 @@ using static SDL.SDL3;
 namespace Waddamburo.Platform.Sdl.Media;
 
 /// <summary>The fixed application-side format accepted by an SDL playback device.</summary>
-public readonly record struct SdlAudioFormat(int SampleRate, int Channels);
+/// <summary>With <c>Pcm16Clips</c>, clips keep their samples in 16 bits, half the memory; what is mixed stays floats.</summary>
+public readonly record struct SdlAudioFormat(int SampleRate, int Channels, bool Pcm16Clips = false);
 
 /// <summary>
 /// Owns one SDL logical playback device and its application-side float stream.
 /// Producers may queue audio from any thread; the owner must outlive all producers.
 /// </summary>
-public sealed unsafe class SdlAudioDevice : IAudioOutput
+public sealed unsafe class SdlAudioDevice : IVoiceAudioOutput
 {
     public const int DefaultSampleRate = 48000;
     public const int DefaultChannels = 2;
@@ -210,11 +211,14 @@ public sealed unsafe class SdlAudioDevice : IAudioOutput
         }
     }
 
+    /// <summary>A Switch's scene-switch collections take up to ~1.2 s.</summary>
+    public TimeSpan StreamAhead { get; } = TimeSpan.FromSeconds(PlatformInfo.IsSwitch ? 2 : PlatformInfo.IsMobile ? 1 : 0.5);
+
     /// <summary>
     /// A stream of its own bound to the device: SDL mixes it in on its audio thread at the next device
     /// buffer, past the application-side queue, and a managed GC pause cannot hold that thread.
     /// </summary>
-    public DirectVoice CreateDirectVoice()
+    public IDirectVoice CreateDirectVoice()
     {
         lock (_gate)
         {
@@ -243,7 +247,7 @@ public sealed unsafe class SdlAudioDevice : IAudioOutput
     /// One sound's own stream, bound to the device (see <see cref="AudioMixer"/>'s device voices): SDL mixes every
     /// bound stream on its native audio thread, so what is queued plays on through a managed GC pause.
     /// </summary>
-    public VoiceChannel CreateVoiceStream()
+    public IVoiceChannel CreateVoiceStream()
     {
         lock (_gate)
         {
@@ -338,7 +342,7 @@ public sealed unsafe class SdlAudioDevice : IAudioOutput
 }
 
 /// <summary>One sound at a time, mixed by SDL into the device (see <see cref="SdlAudioDevice.CreateDirectVoice"/>).</summary>
-public sealed unsafe class DirectVoice
+public sealed unsafe class DirectVoice : IDirectVoice
 {
     private SDL_AudioStream* _stream;
     private readonly int _channels;
@@ -359,7 +363,7 @@ public sealed unsafe class DirectVoice
     public void Play(ReadOnlySpan<float> samples, float gain) => replace(samples, gain, fadeFrames: -1);
 
     /// <summary>Ends the sound, fading what is left of it out over <paramref name="fadeFrames"/> (0 = cut).</summary>
-    public void Stop(int fadeFrames) => replace([], 0f, fadeFrames);
+    public void FadeOut(int fadeFrames) => replace([], 0f, fadeFrames);
 
     private void replace(ReadOnlySpan<float> samples, float gain, int fadeFrames)
     {
@@ -405,7 +409,7 @@ public sealed unsafe class DirectVoice
 }
 
 /// <summary>An SDL stream bound to the device, playing one sound (see <see cref="SdlAudioDevice.CreateVoiceStream"/>).</summary>
-public sealed unsafe class VoiceChannel
+public sealed unsafe class VoiceChannel : IVoiceChannel
 {
     private readonly SdlAudioDevice _owner;
     private SDL_AudioStream* _stream;

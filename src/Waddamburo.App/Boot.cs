@@ -152,7 +152,7 @@ public static class Boot
             throw new ArgumentException("--seek-frame and --invoke are unavailable during normal boot.");
 
         var consoleTool = a.Login || a.Logout || a.ExportCharts is not null || a.SyncCommand is not null
-            || a.HasPrefix("--online-test") || a.HasPrefix("--upscale-textures");
+            || a.HasPrefix("--online-test") || a.HasPrefix("--upscale-textures") || a.HasPrefix("--bake-gl-textures");
         s_startingUp = !consoleTool && a.ScreenshotPath is null && a.FrameLimit is null && a.TickLimit is null;
         // The update comes first, before anything that could fail (a release that can't start must still be replaced
         // by the next): the settings are read for it if they can be, and read again below to report what's wrong.
@@ -218,8 +218,8 @@ public static class Boot
         Waddamburo.Platform.Sdl.Media.VgmstreamCli.CacheDirectory = layout.AudioCache(arcade.CacheFolder);
         Waddamburo.Platform.Sdl.Media.VgmstreamCli.GameFolder = layout.Root;
         Waddamburo.App.Audio.SongLoudness.CacheFile = Path.Combine(layout.Cache(arcade.CacheFolder), "loudness.tsv");
-        // The online test reports on the console, whatever the settings say.
-        if (a.HasPrefix("--online-test"))
+        // The online test and the GL texture bake report on the console, whatever the settings say.
+        if (a.HasPrefix("--online-test") || a.HasPrefix("--bake-gl-textures"))
             ReleaseConsole.OpenForTool();
         else
             ReleaseConsole.Show(arcade.ShowConsole);
@@ -240,6 +240,10 @@ public static class Boot
                 arcade.NijiiroFrontend && Frontends.NijiiroSceneFlow.DataFolder(arcade) is { } nijiiro ? Path.Combine(nijiiro, "lumen") : null, upscale.Split('=') is [_, var count]
                 ? int.Parse(count, System.Globalization.CultureInfo.InvariantCulture)
                 : Math.Max(1, Environment.ProcessorCount - 2));
+        // The OpenGL 1.x renderer's textures made ahead, no game window (see GlTextureBaker).
+        if (a.Raw.FirstOrDefault(static arg => arg.StartsWith("--bake-gl-textures", StringComparison.Ordinal)) is { } glBake)
+            return GlTextureBaker.Run(new Waddamburo.Skins.Green.GreenSkin(), layout.Cache(arcade.CacheFolder), layout.LumenRoot,
+                Path.Combine(layout.UpscaleCache(arcade.CacheFolder), "used.txt"), glBake.Split('=') is [_, var artSize] ? artSize : "half");
         // One-off: every stock and Nijiiro chart, hashed, for the server to import as ranked (see ChartExport).
         if (a.ExportCharts is not null)
             return ChartExport.Run(Path.GetFullPath(Path.Combine(layout.LumenRoot, "..", "..")), arcade, a.ExportCharts);

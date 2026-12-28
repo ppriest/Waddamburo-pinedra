@@ -150,6 +150,8 @@ namespace Waddamburo.Platform.Sdl.Rendering
                 bgfx.RendererType.OpenGLES => "essl",
                 bgfx.RendererType.Metal => "metal",
                 bgfx.RendererType.Direct3D11 => "dx11",
+                // The no-op renderer ignores the code, but bgfx still reads the uniforms from the header.
+                bgfx.RendererType.Noop => "glsl",
                 var other => throw new PlatformNotSupportedException($"No packaged shaders for bgfx renderer {other}."),
             };
             var resource = $"{ShaderResourcePrefix}{name}.{token}.bin";
@@ -185,7 +187,7 @@ namespace Waddamburo.Platform.Sdl.Rendering
         /// <summary>
         /// Initializes bgfx on the SDL window, rendering on a dedicated thread so the calling (API)
         /// thread can keep polling input while a frame presents. WADDAMBURO_RENDERER (vulkan, opengl,
-        /// gles, d3d11, metal) forces a backend for diagnostics; otherwise bgfx picks the default.
+        /// gles, d3d11, metal, noop) forces a backend for diagnostics; otherwise bgfx picks the default.
         /// </summary>
         // ponytail: macOS needs rendering on the main thread; there the roles must swap.
         public static void Initialize(SDL_Window* window, uint width, uint height, bool debug)
@@ -204,6 +206,8 @@ namespace Waddamburo.Platform.Sdl.Rendering
                 "gles" or "opengles" => bgfx.RendererType.OpenGLES,
                 "d3d11" => bgfx.RendererType.Direct3D11,
                 "metal" => bgfx.RendererType.Metal,
+                // Draws nothing: measures the game without a GPU (the MiSTer probe, SDL's dummy video driver).
+                "noop" => bgfx.RendererType.Noop,
                 // ponytail: GLES on Android until Vulkan is tried on real phones (renderer = vulkan to test).
                 _ when OperatingSystem.IsAndroid() => bgfx.RendererType.OpenGLES,
                 _ => bgfx.RendererType.Count,
@@ -342,7 +346,8 @@ namespace Waddamburo.Platform.Sdl.Rendering
                 init->swapChain.ndt = (void*)SDL_GetPointerProperty(properties, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, IntPtr.Zero);
                 init->swapChain.nwh = (void*)(nint)SDL_GetNumberProperty(properties, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0);
             }
-            if (init->swapChain.nwh is null)
+            // The no-op renderer presents nothing, so SDL's dummy video driver (no native window) is enough.
+            if (init->swapChain.nwh is null && init->type != bgfx.RendererType.Noop)
                 throw new InvalidOperationException($"No native window handle for bgfx: {SDL_GetError()}");
         }
 

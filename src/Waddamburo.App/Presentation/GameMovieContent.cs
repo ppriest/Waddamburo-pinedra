@@ -9,7 +9,8 @@ namespace Waddamburo.App.Presentation;
 /// <summary>
 /// The game's movies as they reach the GPU: read from the user's archives, their BC1/BC3 textures kept compressed when
 /// the GPU draws them, cached upscales swapped in (when installed and on), and patched in memory as they decode (the
-/// files stay untouched) by the skin.
+/// files stay untouched) by the skin. On OpenGL 1.x the textures made ahead for it (<see cref="GlTexturePack"/>) replace
+/// them last.
 /// </summary>
 internal static class GameMovieContent
 {
@@ -31,9 +32,20 @@ internal static class GameMovieContent
             KeepCompressed = DiagnosticSwitches.DecodeTextures != "1"
                 && application.Supports(TextureBlockFormat.Bc1) && application.Supports(TextureBlockFormat.Bc3),
         };
+        var pack = openGlPack(application, lumenRoot, cacheRoot ?? ArcadeSettings.UserCacheFolder);
+        source.DeferPixels = pack is not null;
+        if (pack is not null)
+        {
+            source.Prefetching = pack.ForgetAsked;
+            source.TexturesKnown = (archive, movie, textures) => pack.ReadAhead(archive, movie, textures, SceneTextures.IsUp);
+        }
         // Cached upscales replace textures as movies decode (opt-in): the GPU only ever gets those.
-        source.Decoded = (archive, content) => patch(skin, archive, content, source.NulmRoot,
-            upscale is not null && settings().UpscaleTextures && application.ShowUpscaled ? (upscale, application.SupportsBc7) : null);
+        source.Decoded = (archive, content) =>
+        {
+            patch(skin, archive, content, source.NulmRoot,
+                upscale is not null && settings().UpscaleTextures && application.ShowUpscaled ? (upscale, application.SupportsBc7) : null);
+            pack?.Apply(archive, content);
+        };
         if (skin is Waddamburo.Skins.Green.GreenSkin green)
             green.EntryBackup = Path.Combine(lumenRoot, "entry", "packeddata.orig.ddp");
         if (upscale is not null)
@@ -81,6 +93,20 @@ internal static class GameMovieContent
         file is [0x89, (byte)'P', (byte)'N', (byte)'G', ..]
             ? Waddamburo.Platform.Sdl.Text.SdlPng.Decode(file) is { } image ? ((int)image.Width, (int)image.Height, image.Pixels) : null
             : SvgTextures.Decode(file);
+
+    /// <summary>A decoded movie patched as the game shows it without upscales (what the GL bake makes its textures of).</summary>
+    public static void Patch(ISkin skin, string archive, LumenMovieContent content) => patch(skin, archive, content, null, null);
+
+    private static GlTexturePack? openGlPack(SdlApplication application, string lumenRoot, string cacheRoot)
+    {
+        if (application.GlArtSize is not { } artSize)
+            return null;
+        var pack = GlTexturePack.Open(cacheRoot, artSize, lumenRoot);
+        Console.WriteLine(pack is null
+            ? $"GL textures made ahead: none in {GlTexturePack.FolderFor(cacheRoot, artSize)} (--bake-gl-textures); made at upload."
+            : $"GL textures made ahead: {pack.Count} in {pack.Folder}.");
+        return pack;
+    }
 
     // The skin patches its movies; the cached upscales go in where it says.
     private static void patch(ISkin skin, string archive, LumenMovieContent content, string? nulmRoot, (UpscaleTool Tool, bool Bc7)? upscale) =>

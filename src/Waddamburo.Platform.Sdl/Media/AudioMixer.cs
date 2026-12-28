@@ -22,7 +22,29 @@ public sealed class AudioClip
 {
     private static readonly TimeSpan DefaultMaximumDuration = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan MaximumPermittedDuration = TimeSpan.FromMinutes(2);
-    private readonly float[] _samples;
+    private readonly float[]? _samples;
+    // Instead of them with Format.Pcm16Clips.
+    private readonly Pcm16? _pcm;
+
+    // Each sample times the scale: a clip may peak above 1.
+    private sealed record Pcm16(SampleMemory<short> Samples, float Scale)
+    {
+        public static Pcm16 From(ReadOnlySpan<float> samples)
+        {
+            var peak = 1f;
+            foreach (var sample in samples)
+                peak = Math.Max(peak, Math.Abs(sample));
+            var pcm = new SampleMemory<short>(samples.Length);
+            Convert(samples, pcm.Span, 32768 / peak);
+            return new(pcm, peak / 32768);
+        }
+
+        public static void Convert(ReadOnlySpan<float> samples, Span<short> pcm, float gain)
+        {
+            for (var index = 0; index < samples.Length; index++)
+                pcm[index] = (short)((int)Math.Clamp(samples[index] * gain + 32768.5f, 0f, 65535f) - 32768);
+        }
+    }
 
     public AudioClip(SdlAudioFormat format, ReadOnlySpan<float> interleavedSamples)
         : this(format, interleavedSamples.ToArray(), (AudioLoopRegion?)null)
@@ -41,17 +63,22 @@ public sealed class AudioClip
         SdlAudioFormat format,
         float[] interleavedSamples,
         AudioLoopRegion? loopRegion)
+        : this(format, format.Pcm16Clips ? null : interleavedSamples, format.Pcm16Clips ? Pcm16.From(interleavedSamples) : null, loopRegion)
+    {
+    }
+
+    private AudioClip(SdlAudioFormat format, float[]? samples, Pcm16? pcm, AudioLoopRegion? loopRegion)
     {
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(format.SampleRate);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(format.Channels);
-        if (interleavedSamples.Length == 0 || interleavedSamples.Length % format.Channels != 0)
+        (_samples, _pcm) = (samples, pcm);
+        if (sampleCount == 0 || sampleCount % format.Channels != 0)
         {
             throw new ArgumentException(
                 "A clip must contain a whole, non-empty number of interleaved frames.",
-                nameof(interleavedSamples));
+                nameof(samples));
         }
         Format = format;
-        _samples = interleavedSamples;
         if (loopRegion is { } region &&
             (region.StartFrame < 0 || region.EndFrame <= region.StartFrame ||
              region.EndFrame > FrameCount))
@@ -65,7 +92,9 @@ public sealed class AudioClip
 
     public SdlAudioFormat Format { get; }
 
-    public int FrameCount => _samples.Length / Format.Channels;
+    private int sampleCount => _samples?.Length ?? _pcm!.Samples.Length;
+
+    public int FrameCount => sampleCount / Format.Channels;
 
     public TimeSpan Duration => TimeSpan.FromSeconds((double)FrameCount / Format.SampleRate);
 
@@ -96,9 +125,10 @@ public sealed class AudioClip
         var capacityFrames = decoder.Info.TotalFrames is ulong knownFrames
             ? Math.Min(knownFrames, maximumFrames)
             : Math.Min(maximumFrames, (ulong)(format.SampleRate * 4));
-        var samples = new List<float>(checked((int)Math.Min(
-            capacityFrames * (ulong)format.Channels,
-            int.MaxValue)));
+        var capacity = checked((int)Math.Min(capacityFrames * (ulong)format.Channels, int.MaxValue));
+        var samples = new List<float>(format.Pcm16Clips ? 0 : capacity);
+        var pcm = format.Pcm16Clips ? new SampleMemory<short>(capacity) : null;
+        var pcmCount = 0;
         var buffer = new float[4096 * format.Channels];
         ulong decodedFrames = 0;
         for (;;)
@@ -112,9 +142,17 @@ public sealed class AudioClip
                 throw new InvalidDataException(
                     $"Decoded audio exceeds the {maximumFrames}-frame one-shot limit.");
             }
-            samples.AddRange(buffer.AsSpan(0, sampleCount));
+            if (pcm is null)
+            {
+                samples.AddRange(buffer.AsSpan(0, sampleCount));
+                continue;
+            }
+            if (pcm.Length < pcmCount + sampleCount)
+                resize(ref pcm, Math.Max(pcmCount + sampleCount, pcm.Length * 2));
+            Pcm16.Convert(buffer.AsSpan(0, sampleCount), pcm.Span[pcmCount..], 32768);
+            pcmCount += sampleCount;
         }
-        if (samples.Count == 0)
+        if (decodedFrames == 0)
             throw new InvalidDataException("The audio clip contains no decoded frames.");
         AudioLoopRegion? loopRegion = null;
         if (decoder.Info.LoopStartFrame is ulong loopStart &&
@@ -123,10 +161,56 @@ public sealed class AudioClip
         {
             loopRegion = new AudioLoopRegion(checked((int)loopStart), checked((int)loopEnd));
         }
-        return new AudioClip(format, [.. samples], loopRegion);
+        if (pcm is null)
+            return new AudioClip(format, [.. samples], loopRegion);
+        if (pcm.Length != pcmCount)
+            resize(ref pcm, pcmCount);
+        return new AudioClip(format, null, new Pcm16(pcm, 1f / 32768), loopRegion);
     }
 
-    internal ReadOnlySpan<float> Samples => _samples;
+    private static void resize(ref SampleMemory<short> pcm, int length)
+    {
+        var old = pcm;
+        pcm = old.Resized(length);
+        old.Dispose();
+    }
+
+    /// <summary>All of it: a copy when the clip keeps 16-bit samples.</summary>
+    internal ReadOnlySpan<float> Samples => _samples ?? Frames(0, FrameCount, new float[sampleCount]);
+
+    /// <summary>Some of its frames, in <paramref name="buffer"/> when the clip keeps 16-bit samples.</summary>
+    internal ReadOnlySpan<float> Frames(int start, int count, Span<float> buffer)
+    {
+        var (from, length) = (start * Format.Channels, count * Format.Channels);
+        if (_samples is not null)
+            return _samples.AsSpan(from, length);
+        var pcm = _pcm!.Samples.Span.Slice(from, length);
+        var scale = _pcm.Scale;
+        var target = buffer[..length];
+        for (var index = 0; index < target.Length; index++)
+            target[index] = pcm[index] * scale;
+        GC.KeepAlive(this);
+        return target;
+    }
+
+    /// <summary>One frame's channels together.</summary>
+    internal float MonoAt(int frame)
+    {
+        var (mono, from) = (0f, frame * Format.Channels);
+        for (var channel = 0; channel < Format.Channels; channel++)
+            mono += _samples is not null ? _samples[from + channel] : _pcm!.Samples.Span[from + channel] * _pcm.Scale;
+        GC.KeepAlive(this);
+        return mono;
+    }
+
+    internal void PutInto(IVoiceChannel stream, int fromFrame)
+    {
+        if (_samples is not null)
+            stream.Put(_samples.AsSpan(fromFrame * Format.Channels));
+        else
+            stream.Put(_pcm!.Samples.Span[(fromFrame * Format.Channels)..], _pcm.Scale);
+        GC.KeepAlive(this);
+    }
 
     /// <summary>This clip after <paramref name="delay"/> of silence (a loop region moves with it).</summary>
     public AudioClip WithLeadingSilence(TimeSpan delay)
@@ -134,10 +218,19 @@ public sealed class AudioClip
         var frames = (int)Math.Round(delay.TotalSeconds * Format.SampleRate);
         if (frames <= 0)
             return this;
-        var samples = new float[_samples.Length + frames * Format.Channels];
-        _samples.CopyTo(samples, frames * Format.Channels);
-        return new AudioClip(Format, samples, LoopRegion is { } loop
-            ? new AudioLoopRegion(loop.StartFrame + frames, loop.EndFrame + frames) : null) { Pan = Pan };
+        AudioLoopRegion? region = LoopRegion is { } loop ? new AudioLoopRegion(loop.StartFrame + frames, loop.EndFrame + frames) : null;
+        var silence = frames * Format.Channels;
+        if (_pcm is not null)
+        {
+            var pcm = new SampleMemory<short>(sampleCount + silence);
+            pcm.Span[..silence].Clear();
+            _pcm.Samples.Span.CopyTo(pcm.Span[silence..]);
+            GC.KeepAlive(this);
+            return new AudioClip(Format, null, new Pcm16(pcm, _pcm.Scale), region) { Pan = Pan };
+        }
+        var samples = new float[sampleCount + silence];
+        Samples.CopyTo(samples.AsSpan(silence));
+        return new AudioClip(Format, samples, region) { Pan = Pan };
     }
 
     /// <summary>
@@ -147,14 +240,15 @@ public sealed class AudioClip
     public AudioClip WithoutLead(TimeSpan most)
     {
         var peak = 0f;
-        foreach (var sample in _samples)
+        var samples = Samples;
+        foreach (var sample in samples)
             peak = Math.Max(peak, Math.Abs(sample));
-        var limit = Math.Min(_samples.Length, (int)(most.TotalSeconds * Format.SampleRate) * Format.Channels);
+        var limit = Math.Min(samples.Length, (int)(most.TotalSeconds * Format.SampleRate) * Format.Channels);
         var lead = 0;
-        while (lead < limit && Math.Abs(_samples[lead]) < peak * 0.05f)
+        while (lead < limit && Math.Abs(samples[lead]) < peak * 0.05f)
             lead++;
         lead -= lead % Format.Channels;
-        return lead == 0 || lead == _samples.Length || LoopRegion is not null ? this : new AudioClip(Format, _samples.AsSpan(lead)) { Pan = Pan };
+        return lead == 0 || lead == samples.Length || LoopRegion is not null ? this : new AudioClip(Format, samples[lead..]) { Pan = Pan };
     }
 
     /// <summary>The clip scaled by an amplitude factor (the mixer clamps the sum).</summary>
@@ -162,9 +256,12 @@ public sealed class AudioClip
     {
         if (gain == 1f)
             return this;
-        var samples = new float[_samples.Length];
+        if (_pcm is not null)
+            return new AudioClip(Format, null, _pcm with { Scale = _pcm.Scale * gain }, LoopRegion) { Pan = Pan };
+        var source = Samples;
+        var samples = new float[source.Length];
         for (var index = 0; index < samples.Length; index++)
-            samples[index] = _samples[index] * gain;
+            samples[index] = source[index] * gain;
         return new AudioClip(Format, samples, LoopRegion) { Pan = Pan };
     }
 
@@ -175,7 +272,7 @@ public sealed class AudioClip
             return this;
         if (loopRegion is { } r && (r.StartFrame < 0 || r.EndFrame <= r.StartFrame || r.EndFrame > FrameCount))
             return this;
-        return new AudioClip(Format, _samples, loopRegion) { Pan = Pan };
+        return new AudioClip(Format, _samples, _pcm, loopRegion) { Pan = Pan };
     }
 
     /// <summary>
@@ -188,10 +285,24 @@ public sealed class AudioClip
             return this;
         var angle = (Math.Clamp(degrees, -90, 90) + 90) / 180 * MathF.PI / 2;
         float left = MathF.Cos(angle) * MathF.Sqrt(2), right = MathF.Sin(angle) * MathF.Sqrt(2);
-        var samples = new float[_samples.Length];
+        if (_pcm is not null)
+        {
+            // The +3 dB goes to the scale: the samples stay in range.
+            var pcm = new SampleMemory<short>(sampleCount);
+            Span<short> from = _pcm.Samples.Span, to = pcm.Span;
+            for (var index = 0; index < to.Length; index += 2)
+            {
+                var mono = (from[index] + from[index + 1]) * (0.5f / MathF.Sqrt(2));
+                (to[index], to[index + 1]) = ((short)MathF.Round(mono * left), (short)MathF.Round(mono * right));
+            }
+            GC.KeepAlive(this);
+            return new AudioClip(Format, null, new Pcm16(pcm, _pcm.Scale * MathF.Sqrt(2)), LoopRegion) { Pan = degrees };
+        }
+        var source = Samples;
+        var samples = new float[source.Length];
         for (var index = 0; index < samples.Length; index += 2)
         {
-            var mono = (_samples[index] + _samples[index + 1]) / 2;
+            var mono = (source[index] + source[index + 1]) / 2;
             (samples[index], samples[index + 1]) = (mono * left, mono * right);
         }
         return new AudioClip(Format, samples, LoopRegion) { Pan = degrees };
@@ -210,6 +321,7 @@ public sealed class AudioClip
             return this;
         var ratio = Math.Pow(2, cents / 1200.0);
         var channels = Format.Channels;
+        var source = Samples;
         var frames = Math.Max(1, (int)(FrameCount / ratio));
         var samples = new float[frames * channels];
         for (var frame = 0; frame < frames; frame++)
@@ -219,8 +331,8 @@ public sealed class AudioClip
             var to = Math.Min(from + 1, FrameCount - 1);
             var weight = (float)(at - from);
             for (var channel = 0; channel < channels; channel++)
-                samples[frame * channels + channel] = _samples[from * channels + channel] * (1 - weight)
-                    + _samples[to * channels + channel] * weight;
+                samples[frame * channels + channel] = source[from * channels + channel] * (1 - weight)
+                    + source[to * channels + channel] * weight;
         }
         return new AudioClip(Format, samples, LoopRegion is { } loop && (int)(loop.EndFrame / ratio) > (int)(loop.StartFrame / ratio)
             ? new AudioLoopRegion((int)(loop.StartFrame / ratio), Math.Min(frames, (int)(loop.EndFrame / ratio))) : null);
@@ -245,8 +357,8 @@ public sealed partial class AudioMixer
     private long _musicRingWrite;
     private bool _musicRingActive;
     // Drum hits played by the device itself, one voice per clip (a clip replaying cuts its own tail).
-    private Func<DirectVoice>? _createDirect;
-    private readonly Dictionary<AudioClip, (DirectVoice Voice, AudioPlaybackHandle Handle)> _direct = [];
+    private Func<IDirectVoice>? _createDirect;
+    private readonly Dictionary<AudioClip, (IDirectVoice Voice, AudioPlaybackHandle Handle)> _direct = [];
 
     public AudioMixer(SdlAudioFormat format)
     {
@@ -275,7 +387,7 @@ public sealed partial class AudioMixer
     /// </summary>
     /// <remarks>Null stops using them (the output changes): the voices are dropped, their device destroys them.</remarks>
     // ponytail: volume changes, bus fades and pauses don't reach a drum hit already sounding (< 1 s).
-    public void UseDirectVoices(Func<DirectVoice>? create)
+    public void UseDirectVoices(Func<IDirectVoice>? create)
     {
         lock (_gate)
         {
@@ -340,7 +452,7 @@ public sealed partial class AudioMixer
             {
                 var voice = _direct.TryGetValue(clip, out var entry) ? entry.Voice : _createDirect();
                 var busState = _buses[(int)bus];
-                voice.Play(clip.Samples, busState.Muted ? 0f
+                voice.Play(clip, busState.Muted ? 0f
                     : _masterVolume * _busGains[(int)bus] * busState.VolumeAt(0) * volume * _output.VolumeAt(0));
                 _direct[clip] = (voice, handle);
                 return handle;
@@ -381,7 +493,7 @@ public sealed partial class AudioMixer
             foreach (var entry in _direct.Values)
                 if (entry.Handle == handle)
                 {
-                    entry.Voice.Stop((int)fadeFrames);
+                    entry.Voice.FadeOut((int)fadeFrames);
                     return;
                 }
             if (_deviceVoices.Find(candidate => candidate.Handle == handle) is { } device)
@@ -425,7 +537,7 @@ public sealed partial class AudioMixer
             var fadeFrames = checked((long)Math.Ceiling(fadeDuration.TotalSeconds * Format.SampleRate));
             if (bus == AudioBus.DrumHit)
                 foreach (var entry in _direct.Values)
-                    entry.Voice.Stop((int)fadeFrames);
+                    entry.Voice.FadeOut((int)fadeFrames);
             foreach (var device in _deviceVoices.Where(voice => voice.Bus == bus).ToArray())
                 if (fadeFrames == 0)
                 {
@@ -457,7 +569,7 @@ public sealed partial class AudioMixer
         lock (_gate)
         {
             foreach (var entry in _direct.Values)
-                entry.Voice.Stop(0);
+                entry.Voice.FadeOut(0);
             _voices.Clear();
             foreach (var voice in _streamVoices)
                 voice.Source.Dispose();
@@ -565,6 +677,7 @@ public sealed partial class AudioMixer
                     continue;
                 var bus = _buses[(int)voice.Bus];
                 var isMusic = voice.Bus is AudioBus.Bgm or AudioBus.Preview;
+                var samples = voice.Clip.Samples;
                 for (var outputFrame = 0; outputFrame < frameCount; outputFrame++)
                 {
                     var loopEnd = voice.Clip.LoopRegion?.EndFrame ?? voice.Clip.FrameCount;
@@ -591,7 +704,7 @@ public sealed partial class AudioMixer
                     var mono = 0f;
                     for (var channel = 0; channel < Format.Channels; channel++)
                     {
-                        var sample = voice.Clip.Samples[sourceOffset + channel];
+                        var sample = samples[sourceOffset + channel];
                         interleavedDestination[outputOffset + channel] += sample * gain;
                         mono += sample;
                     }

@@ -5,6 +5,7 @@ public sealed class AudioStreamTransport : IAudioStreamSource
 {
     private readonly ScheduledAudioSource _source;
     private readonly Func<ulong> _submittedFrames;
+    // Set on the mix thread, read on the main one (whole: a long can tear on 32-bit Arm).
     private long _firstOutputFrame = -1;
     private long _lastPosition;
     private readonly AudioPlaybackClock _clock = new();
@@ -31,8 +32,8 @@ public sealed class AudioStreamTransport : IAudioStreamSource
 
     public int Read(Span<float> interleavedDestination)
     {
-        if (_firstOutputFrame < 0)
-            _firstOutputFrame = checked((long)_submittedFrames());
+        if (Interlocked.Read(ref _firstOutputFrame) < 0)
+            Interlocked.Exchange(ref _firstOutputFrame, checked((long)_submittedFrames()));
         return _source.Read(interleavedDestination);
     }
 
@@ -40,9 +41,10 @@ public sealed class AudioStreamTransport : IAudioStreamSource
     {
         if (_paused)
             return LastPosition;
-        if (_firstOutputFrame < 0)
+        var firstOutputFrame = Interlocked.Read(ref _firstOutputFrame);
+        if (firstOutputFrame < 0)
             return TimeSpan.Zero;
-        var consumed = checked((long)submitted) - checked((long)queued) - _firstOutputFrame;
+        var consumed = checked((long)submitted) - checked((long)queued) - firstOutputFrame;
         var position = _clock.Update(TimeSpan.FromSeconds((double)consumed / Format.SampleRate),
             hardwareLatency, _elapsed.Elapsed);
         var played = checked((long)Math.Floor(position.TotalSeconds * Format.SampleRate));
@@ -108,8 +110,8 @@ public sealed class AudioStreamTransport : IAudioStreamSource
         else
         {
             // Frames submitted while paused held no song: start the song that much later.
-            if (_firstOutputFrame >= 0 && submitted is { } now)
-                _firstOutputFrame += checked((long)(now - _pausedAt));
+            if (Interlocked.Read(ref _firstOutputFrame) >= 0 && submitted is { } now)
+                Interlocked.Add(ref _firstOutputFrame, checked((long)(now - _pausedAt)));
             _elapsed.Start();
         }
     }

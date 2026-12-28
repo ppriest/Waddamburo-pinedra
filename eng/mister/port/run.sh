@@ -1,0 +1,19 @@
+#!/bin/sh
+# Starts Waddamburo on the Pinedra core. The Pinedra SDK's launcher.sh runs it when MiSTer loads the core under the
+# name Waddamburo (launcher.txt), and loads MiSTer's menu again when the game quits. The folder holds app/ (the
+# linux-arm publish and Debian 12's loader), lib/ (Debian 12's glibc and the SDK's lib/), core/, gl/ (the texture
+# pack) and usrdir/ (the game's data; its settings and logs go to usrdir/waddamburo). See docs/development/mister.md.
+D=$(cd "$(dirname "$0")" && pwd)
+# Yours: variables that replace the ones below, and arguments for the game (set -- --benchmark).
+[ -f "$D/debug.env" ] && . "$D/debug.env"
+# 640x360 fills a 16:9 TV on HDMI; 640x480 shows on every TV and 15 kHz CRT, the stage letterboxed.
+export WADDAMBURO_RENDERER=pinedra WADDAMBURO_PINEDRA_SIZE="${WADDAMBURO_PINEDRA_SIZE:-640x360}" WADDAMBURO_GL_PACK="$D/gl"
+# MiSTer's root filesystem, and with it ~/.cache, is read-only.
+export XDG_CACHE_HOME="$D/cache"
+# Out of memory, the kernel ends the game rather than MiSTer's own programs (the board has no swap).
+echo 1000 > /proc/self/oom_score_adj
+# The launcher runs on the second core only, as MiSTer's main program does, and the game would inherit that (.NET then
+# counts one processor). Both cores.
+python3 -c "import os; os.sched_setaffinity($$, {0, 1})" 2> /dev/null
+cd "$D/app" || exit 1
+exec "$D/app/ld-linux-armhf.so.3" --library-path "$D/lib:$D/app" "$D/app/Waddamburo.App" "--game-data=$D/usrdir" "$@"
