@@ -21,6 +21,9 @@ public sealed unsafe partial class SdlApplication
         return _renderer!.UploadRgba8Later(width, height, pixels);
     }
 
+    /// <summary>The textures of <see cref="UploadRgba8Later"/> whose pixels have not come.</summary>
+    public int TexturesToCome => _renderer?.TexturesToCome ?? 0;
+
     /// <summary>Nothing moves on screen: a frame may spend longer on <see cref="UploadRgba8Later"/>'s textures.</summary>
     public bool Still { set => _renderer!.Still = value; }
 

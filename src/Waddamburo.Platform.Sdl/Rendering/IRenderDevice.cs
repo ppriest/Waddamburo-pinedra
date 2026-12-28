@@ -25,6 +25,9 @@ internal interface IRenderDevice : IDisposable
         return UploadRgba8(width, height, made);
     }
 
+    /// <summary>The textures of <see cref="UploadRgba8Later"/> whose pixels have not come.</summary>
+    int TexturesToCome => 0;
+
     /// <summary>Nothing moves on screen: a frame may spend longer on <see cref="UploadRgba8Later"/>'s textures.</summary>
     bool Still { get => false; set { } }
 

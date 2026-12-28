@@ -31,6 +31,8 @@ internal sealed unsafe partial class GlRenderDevice
 
     public bool Still { get; set; }
 
+    public int TexturesToCome => _laterCount;
+
     public RenderTextureId UploadRgba8Later(uint width, uint height, TexturePixels pixels)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
@@ -108,7 +110,8 @@ internal sealed unsafe partial class GlRenderDevice
         return wanted ? make(later) : 0;
     }
 
-    // Main thread, each frame: what the thread has made goes to the GPU, for as long as the budget lasts.
+    // Main thread, each frame: what the thread has made goes to the GPU, for as long as the budget lasts. While nothing
+    // moves, this thread makes some itself once those are gone: it would only wait for the screen.
     private void uploadLater()
     {
         if (_laterCount == 0)
@@ -119,9 +122,9 @@ internal sealed unsafe partial class GlRenderDevice
             LaterPixels? later;
             lock (_laterLock)
                 do
-                    if (!_laterMade.TryDequeue(out later))
+                    if (!_laterMade.TryDequeue(out later) && !(Still && _laterWaiting.TryDequeue(out later)))
                         return;
-                while (later.State != LaterState.Made);
+                while (later.State is not (LaterState.Made or LaterState.Waiting));
             defineLater(later.Texture);
         }
         while (Stopwatch.GetElapsedTime(start) < (Still ? StillBudget : MovingBudget));

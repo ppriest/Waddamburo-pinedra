@@ -811,6 +811,18 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
         new(Shell, request, _play.Charts, _side, _mode.Composition, inputs, _play.Timeline!.LeadIn, end, inputOffset,
             songStart: _play.Timeline.AudioStart - _play.Timeline.LeadIn - _play.AudioOffset);
 
+    private const int PictureWaitTicks = 600;
+    private int? _picturesSince;
+
+    // A large picture takes longer than a frame to put up: all of them are, behind the closed rainbow, before the song.
+    private bool picturesReady()
+    {
+        if (Shell.Application.TexturesToCome == 0)
+            return true;
+        _picturesSince ??= Shell.Tick;
+        return Shell.Tick - _picturesSince >= PictureWaitTicks;
+    }
+
     public override void Tick(FlowInput input)
     {
         if (_play.Paused) return;
@@ -818,8 +830,9 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
             return;
         var overlay = Shell.Overlay;
         // Online: both games open the rainbow together, once both could.
-        if (overlay.Player is not null && Rainbow.ShouldStartReveal(Shell.Tick) && musicReady && Shell.Match.MayReveal())
+        if (overlay.Player is not null && Rainbow.ShouldStartReveal(Shell.Tick) && musicReady && picturesReady() && Shell.Match.MayReveal())
         {
+            _picturesSince = null;
             var request = Shell.PlayRequests.Active
                 ?? throw new InvalidOperationException("Covered gameplay has no active play request.");
             _play.StartTick = Shell.Tick;
