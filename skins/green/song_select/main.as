@@ -191,10 +191,14 @@ _global.sideEdge = function(d) {
 };
 
 _global.wrap = function(i, n) { return ((i % n) + n) % n; };
+_global.genreArt = {}; // by style: asked for every board on every step of the list
 _global.hasGenreArt = function(style) {
-    if (style.substr(0, 3) == "wd:") return true;
-    for (var i = 0; i < STOCK_STYLES.length; i++) if (STOCK_STYLES[i] == style) return true;
-    return false;
+    var known = genreArt[style];
+    if (known != undefined) return known;
+    known = style.substr(0, 3) == "wd:";
+    for (var i = 0; i < STOCK_STYLES.length; i++) if (STOCK_STYLES[i] == style) known = true;
+    genreArt[style] = known;
+    return known;
 };
 
 // ponytail: our runtime has no Array.slice.
