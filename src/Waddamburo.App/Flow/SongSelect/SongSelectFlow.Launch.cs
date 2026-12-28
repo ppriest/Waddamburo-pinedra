@@ -111,6 +111,7 @@ internal sealed partial class SongSelectFlow
     {
         Shell.PlayRequests.CancelPending();
         gameplay.ResetRainbow();
+        gameplay.DropMusic();
         _cover = new Cover();
         // A dan course picked goes with it (it would make the next ordinary pick a course).
         _course = null;
@@ -195,6 +196,8 @@ internal sealed partial class SongSelectFlow
             }
             // Read while the rainbow stands still, as the scene is: 280 ms on a hard disk.
             _cover.Charts ??= loadCharts(request);
+            if (request.Review is null)
+                gameplay.PrepareMusic(request);
         }
         // Held on the song title (shown) until the song's scene is decoded and uploaded (then its switch is quick).
         // The play's later screens (results, the way out) too: nothing loads during the song.

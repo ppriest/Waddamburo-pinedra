@@ -145,7 +145,7 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
         Playing = false;
         PlayingChart = null;
         Presence = null;
-        dropPrepared();
+        DropMusic();
         _mode.Exit();
         // Left any way (not only by its end): the play is over, so the next pick isn't refused as "already pending".
         Shell.PlayRequests.ClearActive();
@@ -172,10 +172,11 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
     public override void Enter(SceneId scene)
     {
         _play.Review?.Dispose();
-        dropPrepared();
         _play = new Play();
         _mode.Begin();
         var request = Shell.PlayRequests.ActivatePending();
+        if (_prepared is { } early && early.Asset != request.AudioAsset)
+            DropMusic();
         _play.LastRequest = request;
         _rimSkip = request.Players is [{ Options.SongSkip: true } solo] && request.Review is null && request.Ghost is null
             && !Shell.Match.InSong ? new RimSkip(solo.Player) : null;
@@ -305,8 +306,8 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
             _play.Clock.Restart();
             _mode.SongStarts();
         }
-        else if (_play.Review is null && !silentHeadless && Shell.Audio is { } device && request.AudioAsset is { } music)
-            _prepared = (music, decodeAhead(music, device));
+        else if (_play.Review is null)
+            PrepareMusic(request);
         Console.WriteLine(
             $"Loaded covered gameplay for '{request.Song}' with {request.Players.Length} player(s), "
             + $"{_play.Charts.Sum(static chart => chart.NoteCount)} notes at tick {Shell.Tick}.");
@@ -1132,7 +1133,15 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
     // The rainbow waits for it (a headless run goes by its ticks alone: it waits at the reveal).
     private bool musicReady => Shell.Headless || _prepared is not { } prepared || prepared.Source.IsCompleted;
 
-    private void dropPrepared()
+    /// <summary>The music of a pick, from the moment the rainbow covers it: it opens beside the scene, not after it.</summary>
+    public void PrepareMusic(PlayRequest request)
+    {
+        if (_prepared is null && !silentHeadless && Shell.Audio is { } device && request.AudioAsset is { } music)
+            _prepared = (music, decodeAhead(music, device));
+    }
+
+    /// <summary>The pick has gone, or its play.</summary>
+    public void DropMusic()
     {
         drop(_prepared?.Source);
         _prepared = null;
@@ -1141,6 +1150,7 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
     /// <summary>A song's music opened and its first seconds decoded off this thread, where that would stall the game.</summary>
     private Task<BufferedAudioSource> decodeAhead(CatalogAssetKey asset, AudioEngine audio) => Task.Run(async () =>
     {
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         SongLoudness.Volume(Shell.Assets, asset, audio.Mixer.Format); // measured now, read back when it starts
         var stream = await Shell.Assets.OpenReadAsync(asset).ConfigureAwait(false);
         BufferedAudioSource source;
@@ -1156,6 +1166,7 @@ internal sealed partial class GameplayFlow(GameShell shell) : FlowScene(shell)
         try
         {
             await source.Ready.ConfigureAwait(false);
+            Console.WriteLine($"Song music ready after {System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds:F0} ms.");
         }
         catch
         {
