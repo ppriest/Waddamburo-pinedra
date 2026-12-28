@@ -188,6 +188,7 @@ public sealed unsafe partial class SdlApplication
         SystemPriority.FavourThread(); // the game thread paces the frames
         var hitchTrace = DiagnosticSwitches.HitchTrace;
         long previousFrameEnd = 0;
+        (TimeSpan Update, TimeSpan Render, int Ticks) recorded = default;
         (int Gen0, int Gen1, int Gen2, TimeSpan Pause) hitchGc = default;
         using var frameProfile = DiagnosticSwitches.GameplayFrameProfile
             ? new FrameProfile() : null;
@@ -592,6 +593,12 @@ public sealed unsafe partial class SdlApplication
             // Event pumping, frame pacing and the hitch log itself: what no other part of the frame line covers.
             var betweenFrames = previousFrameEnd == 0 ? TimeSpan.Zero : Stopwatch.GetElapsedTime(previousFrameEnd, timestamp);
             previousTimestamp = timestamp;
+            // A frame that can cost a screen refresh (the note lane visibly jumps): longer than the refresh interval
+            // when uncapped, 1.5 intervals with vsync (its frames are one interval give or take).
+            var hitchAt = Recorder is not null || hitchTrace ? refreshInterval() * (_display?.Vsync == true ? 1.5 : 1) : TimeSpan.MaxValue;
+            // The frame before: its length is known only now, with its own times, collections and draws.
+            if (previousFrameEnd != 0)
+                Recorder?.Record(elapsed, recorded.Update, recorded.Render, recorded.Ticks, gpuStats, missedRefresh: elapsed > hitchAt);
             var remainingTicks = tickLimit is int limit ? limit - simulationTicks : int.MaxValue;
             eventTime = TimeSpan.FromTicks(checked((long)(SDL_GetTicksNS() / 100)));
             if (_renderer!.ImGuiLayer is { } gui)
@@ -642,10 +649,7 @@ public sealed unsafe partial class SdlApplication
             var profileEligibleAtEnd = frameProfile is not null && windowFocused && (profileFrame?.Invoke() ?? true);
             if (performanceActive)
                 performanceSample?.Invoke(new SdlFrameMetrics(elapsed, inputTime, updateTime, renderTime, update.ExecutedTicks));
-            // A frame that can cost a screen refresh (the note lane visibly jumps): longer than the refresh interval
-            // when uncapped, 1.5 intervals with vsync (its frames are one interval give or take).
-            var hitchAt = Recorder is not null || hitchTrace ? refreshInterval() * (_display?.Vsync == true ? 1.5 : 1) : TimeSpan.MaxValue;
-            Recorder?.Record(elapsed, updateTime, renderTime, update.ExecutedTicks, gpuStats, missedRefresh: elapsed > hitchAt);
+            recorded = (updateTime, renderTime, update.ExecutedTicks);
             if (frameProfile is not null)
             {
                 if (previousProfileEligible && profileEligibleAtStart && profileEligibleAtEnd)
