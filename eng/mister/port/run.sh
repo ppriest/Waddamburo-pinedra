@@ -16,6 +16,9 @@ export PND_FRAMES_AHEAD="${PND_FRAMES_AHEAD:-1}"
 # The first core for the game's main thread alone: SDL's sound and the USB interrupt (9 % of a core) stay on the second,
 # where the driver moves them from the first only once it is full. Song Select ran at 41 frames a second instead of 35.
 export PND_AUDIO_CORE="${PND_AUDIO_CORE:-1}" PND_USB_IRQ="${PND_USB_IRQ:-1}"
+# 32 MiB for new objects (hexadecimal, in segments of 64): a song allocates about 15 MiB a minute, and every collection
+# stops the game.
+export DOTNET_GCgen0size="${DOTNET_GCgen0size:-2000000}" DOTNET_GCSegmentSize="${DOTNET_GCSegmentSize:-4000000}"
 # MiSTer's root filesystem, and with it ~/.cache, is read-only.
 export XDG_CACHE_HOME="$D/cache"
 # Out of memory, the kernel ends the game rather than MiSTer's own programs (the board has no swap).
