@@ -103,6 +103,24 @@ public sealed class StyledTextTests
         Assert.NotEmpty(NativeVerticalTextRasterizer.RenderStyled(Font, zalgo, style, 1, 200, 40, 1, 4).Pixels);
     }
 
+    // A pooled array comes back as someone else left it, and longer than the picture.
+    [NativeTextFact]
+    public void ATitleDrawnIntoARentedArrayIsTheSame()
+    {
+        const int length = 112 * 800 * 4;
+        var pool = System.Buffers.ArrayPool<byte>.Create();
+        var used = pool.Rent(length);
+        Array.Fill(used, (byte)0xA5);
+        pool.Return(used);
+        var own = NativeVerticalTextRasterizer.RenderSongTitle(Font, "Title", "Subtitle", SongTitleTextProfile.Compact, 0, 2);
+        var rented = NativeVerticalTextRasterizer.RenderSongTitle(Font, "Title", "Subtitle", SongTitleTextProfile.Compact, 0, 2, pool: pool);
+        Assert.Null(own.Pool);
+        Assert.Same(pool, rented.Pool);
+        Assert.Same(used, rented.Pixels);
+        Assert.Equal(length, own.Pixels.Length);
+        Assert.True(own.Pixels.AsSpan().SequenceEqual(rented.Pixels.AsSpan(0, length)));
+    }
+
     [NativeTextTheory]
     [InlineData(false)]
     [InlineData(true)]

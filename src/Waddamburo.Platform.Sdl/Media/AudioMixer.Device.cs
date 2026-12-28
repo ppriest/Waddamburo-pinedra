@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Diagnostics;
 
 namespace Waddamburo.Platform.Sdl.Media;
@@ -223,6 +224,7 @@ public sealed partial class AudioMixer
     {
         voice.Stream.Destroy();
         voice.Source?.Dispose();
+        voice.ReleaseMonitor();
     }
 
     private sealed class DeviceVoice(AudioPlaybackHandle handle, AudioBus bus, float volume, VoiceChannel stream, AudioClip? clip,
@@ -231,8 +233,10 @@ public sealed partial class AudioMixer
         // Power-of-2 ring buffer (~2.7s at 48 kHz) covering desktop/mobile/Switch StreamAhead for music FFT monitoring.
         private const int MonitorSize = 1 << 17;
         private const int MonitorMask = MonitorSize - 1;
-        private readonly float[]? _monitor = bus is AudioBus.Bgm or AudioBus.Preview && (clip is null || loop)
-            ? new float[MonitorSize]
+        // Rented: at 512 KB a song preview, a few of them started a full collection.
+        private static readonly ArrayPool<float> Monitors = ArrayPool<float>.Create(MonitorSize, 4);
+        private float[]? _monitor = bus is AudioBus.Bgm or AudioBus.Preview && (clip is null || loop)
+            ? Monitors.Rent(MonitorSize)
             : null;
         private long _monitorWriteFrame;
 
@@ -255,6 +259,13 @@ public sealed partial class AudioMixer
         {
             get => _paused;
             set => Stream.Paused = _paused = value;
+        }
+
+        public void ReleaseMonitor()
+        {
+            if (_monitor is { } monitor)
+                Monitors.Return(monitor);
+            _monitor = null;
         }
 
         public void RecordMonitor(ReadOnlySpan<float> interleaved, int channels)

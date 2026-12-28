@@ -1,3 +1,4 @@
+using System.Buffers;
 using Waddamburo.Game.SongSelect;
 using Waddamburo.Lumen.Rendering;
 using Waddamburo.Platform.Sdl;
@@ -173,8 +174,7 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
             _pending.Remove(key);
             try
             {
-                var surface = task.GetAwaiter().GetResult();
-                var texture = _application.UploadRgba8(surface.Width, surface.Height, surface.Pixels);
+                var texture = upload(task.GetAwaiter().GetResult());
                 var node = _leastRecentlyUsed.AddFirst(key);
                 _resident.Add(key, new ResidentTexture(texture, node));
                 evictIfNeeded();
@@ -185,6 +185,17 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
             }
         }
     }
+
+    private RenderTextureId upload(RgbaTextSurface surface)
+    {
+        var texture = _application.UploadRgba8(surface.Width, surface.Height, surface.Pixels.AsSpan(0, checked((int)(surface.Width * surface.Height * 4))));
+        surface.Pool?.Return(surface.Pixels);
+        return texture;
+    }
+
+    // A title's pixels are 90 to 600 KB: large objects, and a few megabytes of those start a full collection, which came
+    // while the player went through the songs. The shared pool would keep a set for every worker thread.
+    private static readonly ArrayPool<byte> TitlePixels = ArrayPool<byte>.Create(8 << 20, 4);
 
     public RenderTextureId? Resolve(LumenNativeSurfaceKey key)
     {
@@ -214,8 +225,7 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
             };
             if (!_asynchronous)
             {
-                var surface = rasterize(request, profile, rasterScale, rasterKey.Squash);
-                var texture = _application.UploadRgba8(surface.Width, surface.Height, surface.Pixels);
+                var texture = upload(rasterize(request, profile, rasterScale, rasterKey.Squash));
                 var node = _leastRecentlyUsed.AddFirst(rasterKey);
                 _resident.Add(rasterKey, new ResidentTexture(texture, node));
                 evictIfNeeded();
@@ -296,7 +306,7 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
                 : FolderArtPainter.Pattern(art);
         if (request.Kind != TitleTextureKind.Banner)
             return supersampled(rasterScale, scale => NativeVerticalTextRasterizer.RenderSongTitle(
-                _fontPath, request.Text, request.Subtitle, profile, request.OutlineRgb, scale, squash));
+                _fontPath, request.Text, request.Subtitle, profile, request.OutlineRgb, scale, squash, TitlePixels));
         return supersampled(rasterScale, scale =>
         {
             var canvas = new VectorCanvas(BannerWidth, BannerHeight, (int)scale, _fontPath);
@@ -345,7 +355,9 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
             return render(scale);
         var large = render(scale * 2);
         var (width, height) = (large.Width / 2, large.Height / 2);
-        var pixels = new byte[width * height * 4];
+        var length = checked((int)(width * height * 4));
+        var pixels = TitlePixels.Rent(length);
+        Array.Clear(pixels, 0, length);
         var source = large.Pixels;
         var stride = (int)large.Width * 4;
         for (var y = 0; y < height; y++)
@@ -372,7 +384,8 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
                 }
                 pixels[output + 3] = (byte)Math.Round(alpha / 4);
             }
-        return new RgbaTextSurface(width, height, pixels);
+        large.Pool?.Return(large.Pixels);
+        return new RgbaTextSurface(width, height, pixels) { Pool = TitlePixels };
     }
 
     // The same node to the front: no allocation (it ran for every title quad, every frame).

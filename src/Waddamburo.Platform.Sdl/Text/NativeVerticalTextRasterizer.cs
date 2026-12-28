@@ -5,7 +5,11 @@ using System.Runtime.InteropServices;
 
 namespace Waddamburo.Platform.Sdl.Text;
 
-public sealed record RgbaTextSurface(uint Width, uint Height, byte[] Pixels);
+public sealed record RgbaTextSurface(uint Width, uint Height, byte[] Pixels)
+{
+    /// <summary>Where <see cref="Pixels"/> are rented from, then longer than the picture: they go back there once used.</summary>
+    public System.Buffers.ArrayPool<byte>? Pool { get; init; }
+}
 
 /// <summary>A styled text as laid out in its box: size in logical units (without the layers' reach), lines, font size, cut.</summary>
 public readonly record struct StyledTextMeasure(float Width, float Height, int Lines, float FontPx, bool Truncated);
@@ -62,7 +66,8 @@ public static unsafe partial class NativeVerticalTextRasterizer
         SongTitleTextProfile profile,
         uint outlineRgb,
         uint rasterScale,
-        bool squash = false)
+        bool squash = false,
+        System.Buffers.ArrayPool<byte>? pool = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(fontPath);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
@@ -89,7 +94,7 @@ public static unsafe partial class NativeVerticalTextRasterizer
                 LazyThreadSafetyMode.ExecutionAndPublication)).Value;
         if (profile is SongTitleTextProfile.Transition or SongTitleTextProfile.GameplayTitle)
             (title, subtitle) = (HalfWidth(title), subtitle is null ? null : HalfWidth(subtitle));
-        return context.Render(title, subtitle, profile, squash ? SquashFlag : 0, outlineRgb, rasterScale, width, height);
+        return context.Render(title, subtitle, profile, squash ? SquashFlag : 0, outlineRgb, rasterScale, width, height, pool);
     }
 
     /// <summary>
@@ -321,9 +326,13 @@ public static unsafe partial class NativeVerticalTextRasterizer
             uint outlineRgb,
             uint rasterScale,
             uint width,
-            uint height)
+            uint height,
+            System.Buffers.ArrayPool<byte>? pool)
         {
-            var pixels = new byte[checked((int)((ulong)width * height * 4))];
+            var length = checked((int)((ulong)width * height * 4));
+            var pixels = pool?.Rent(length) ?? new byte[length];
+            if (pool is not null)
+                Array.Clear(pixels, 0, length);
             var error = new NativeTextError { StructSize = (uint)Unsafe.SizeOf<NativeTextError>() };
             lock (_sync)
             {
@@ -340,7 +349,7 @@ public static unsafe partial class NativeVerticalTextRasterizer
                         width,
                         height,
                         destination,
-                        (ulong)pixels.Length,
+                        (ulong)length,
                         &error);
                     if (result != 0)
                         throw new InvalidOperationException(error.Message.Length == 0
@@ -348,7 +357,7 @@ public static unsafe partial class NativeVerticalTextRasterizer
                             : error.Message);
                 }
             }
-            return new RgbaTextSurface(width, height, pixels);
+            return new RgbaTextSurface(width, height, pixels) { Pool = pool };
         }
 
         // buffer: drawn into when big enough (cleared first; the surface's Pixels then run past width x height x 4).
