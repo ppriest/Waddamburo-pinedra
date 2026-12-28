@@ -10,10 +10,12 @@ through the Pinedra core's OpenGL 1.x driver (Pinedra SDK). `WADDAMBURO_RENDERER
 | `WADDAMBURO_GL_TEXTURES` | `half` or `full` game art; by default half when the stage is 360 lines or fewer (16:9) |
 | `WADDAMBURO_GL_PACK` | The texture pack's folder (below); by default `gl` in the cache folder |
 | `PND_AUDIO_MS` | What the sound device is kept filled to, 21 to 256 ms (whole periods of 512 frames); 21 ms by default. A drum hit waits this long |
+| `PND_FRAMES_AHEAD` | Frames the game may be ahead of the driver, 1 in `run.sh`: a single long frame does not show, and the picture comes a frame later. 0 shows it sooner |
+| `PND_CPU_MHZ` | The ARM's clock while the game runs: `run.sh` asks for 1000, an overclock (the board's own is 800). Pinedra's driver sets it and puts the old one back at the end |
 | `WADDAMBURO_SCREENS_AHEAD` | How many screens ahead load in the background; none by default, as texture memory is short (`TextureBudget`) |
 
 `run.sh` reads `debug.env` beside it first, if there is one: variables that replace its own, and arguments for the
-game. The benchmark, recorded:
+game. A board that freezes at 1000 MHz needs `export PND_CPU_MHZ=800` there. The benchmark, recorded:
 
 ```sh
 export WADDAMBURO_BENCHMARK_ATTRACT=30

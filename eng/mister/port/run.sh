@@ -8,6 +8,11 @@ D=$(cd "$(dirname "$0")" && pwd)
 [ -f "$D/debug.env" ] && . "$D/debug.env"
 # 640x360 fills a 16:9 TV on HDMI; 640x480 shows on every TV and 15 kHz CRT, the stage letterboxed.
 export WADDAMBURO_RENDERER=pinedra WADDAMBURO_PINEDRA_SIZE="${WADDAMBURO_PINEDRA_SIZE:-640x360}" WADDAMBURO_GL_PACK="$D/gl"
+# The ARM's clock while the game runs, an overclock: Pinedra's driver sets it and puts the old one back at the end. A
+# board that freezes with it needs export PND_CPU_MHZ=800 in debug.env.
+export PND_CPU_MHZ="${PND_CPU_MHZ:-1000}"
+# The game works one frame ahead of the driver, so a single long frame does not show: the picture comes a frame later.
+export PND_FRAMES_AHEAD="${PND_FRAMES_AHEAD:-1}"
 # The first core for the game's main thread alone: SDL's sound and the USB interrupt (9 % of a core) stay on the second,
 # where the driver moves them from the first only once it is full. Song Select ran at 41 frames a second instead of 35.
 export PND_AUDIO_CORE="${PND_AUDIO_CORE:-1}" PND_USB_IRQ="${PND_USB_IRQ:-1}"
