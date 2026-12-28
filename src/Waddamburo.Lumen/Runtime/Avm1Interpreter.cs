@@ -41,7 +41,7 @@ internal static class Avm1Interpreter
         Avm1ExecutionContext context,
         out bool resultingPlaying)
     {
-        using var registerLease = Avm1ScratchPool.RentRegisters(Math.Min(limits.MaxRegisters, facts(code).Registers));
+        using var registerLease = Avm1ScratchPool.Current.RentRegisters(Math.Min(limits.MaxRegisters, facts(code).Registers));
         var registers = registerLease.Registers;
         return tryExecute(
             code,
@@ -78,7 +78,7 @@ internal static class Avm1Interpreter
         foreach (var parameter in definition.Parameters)
             if (parameter.Register is { } parameterRegister)
                 registerCount = Math.Max(registerCount, parameterRegister + 1);
-        using var registerLease = Avm1ScratchPool.RentRegisters(Math.Min(limits.MaxRegisters, registerCount));
+        using var registerLease = Avm1ScratchPool.Current.RentRegisters(Math.Min(limits.MaxRegisters, registerCount));
         var registers = registerLease.Registers;
         var nextRegister = 1;
         // `arguments` and `super` are built only when the function uses them: a DefineFunction2 says so in its flags
@@ -244,18 +244,19 @@ internal static class Avm1Interpreter
         // (a dictionary built per call cost more than the script itself).
         var instructions = code.Instructions;
         var index = 0;
-        using var stackLease = Avm1ScratchPool.RentStack();
+        var pool = Avm1ScratchPool.Current;
+        using var stackLease = pool.RentStack();
         var stack = stackLease.Stack;
         var playing = initialPlaying;
         var pc = code.Offset;
         // The whole call chain shares one budget (an action alone stops at MaxInstructionsPerAction, but a loop calling a
         // looping function multiplies them): spent, every action and call below refuses to start.
-        if (t_depth == 0)
-            t_spent = 0;
-        else if (t_spent > limits.MaxInstructionsPerEntry)
+        if (pool.Depth == 0)
+            pool.Spent = 0;
+        else if (pool.Spent > limits.MaxInstructionsPerEntry)
             return Avm1ExecutionStatus.Hung;
         var remaining = limits.MaxInstructionsPerAction;
-        t_depth++;
+        pool.Depth++;
         try
         {
         for (; remaining > 0; remaining--)
@@ -355,7 +356,7 @@ internal static class Avm1Interpreter
                         || !tryPopArguments(stack, out var arguments))
                         return Avm1ExecutionStatus.StackUnderflow;
                     var call = context.CallFunction(toAvmString(functionName), arguments);
-                    Avm1ScratchPool.ReleaseArguments(arguments);
+                    pool.ReleaseArguments(arguments);
                     if (!tryPush(stack, call.Found ? call.Value : Avm1Value.Undefined, limits.MaxStackValues))
                         return Avm1ExecutionStatus.StackLimit;
                     break;
@@ -416,7 +417,7 @@ internal static class Avm1Interpreter
                         resolvedMethodName,
                         methodArguments,
                         instruction.Offset);
-                    Avm1ScratchPool.ReleaseArguments(methodArguments);
+                    pool.ReleaseArguments(methodArguments);
                     if (!tryPush(stack, methodCall.Found ? methodCall.Value : Avm1Value.Undefined, limits.MaxStackValues))
                         return Avm1ExecutionStatus.StackLimit;
                     break;
@@ -502,18 +503,16 @@ internal static class Avm1Interpreter
         }
         finally
         {
-            t_depth--;
-            t_spent += limits.MaxInstructionsPerAction - remaining;
-            if (t_depth == 0 && t_spent > limits.MaxInstructionsPerEntry)
-                LumenScriptWatchdog.Spent(t_spent);
+            pool.Depth--;
+            pool.Spent += limits.MaxInstructionsPerAction - remaining;
+            if (pool.Depth == 0 && pool.Spent > limits.MaxInstructionsPerEntry)
+                LumenScriptWatchdog.Spent(pool.Spent);
         }
     }
 
-    [ThreadStatic] private static int t_depth;
-    [ThreadStatic] private static long t_spent;
-
     /// <summary>The call chain under way has run out of its budget (calls into it now return at once).</summary>
-    public static bool OverBudget(LumenRuntimeLimits limits) => t_depth > 0 && t_spent > limits.MaxInstructionsPerEntry;
+    public static bool OverBudget(LumenRuntimeLimits limits) =>
+        Avm1ScratchPool.Current is { Depth: > 0 } pool && pool.Spent > limits.MaxInstructionsPerEntry;
 
     // The instructions scripts use rarely, out of the loop: its frame stays small (a call zeroes it, and every case's
     // locals in one method made it about a kilobyte).
@@ -1016,7 +1015,7 @@ internal static class Avm1Interpreter
             arguments = []; // shared: no array for every argument-less call
             return true;
         }
-        var values = Avm1ScratchPool.RentArguments(count);
+        var values = stack.Pool.RentArguments(count);
         for (var index = 0; index < count; index++)
         {
             if (!tryPop(stack, out values[index]))

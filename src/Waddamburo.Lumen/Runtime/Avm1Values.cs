@@ -27,12 +27,10 @@ internal sealed class Avm1LexicalScope(Avm1LexicalScope? parent = null)
     /// <summary>A function defined in this scope keeps it (a closure): it must outlive its call.</summary>
     public bool Captured { get; set; }
 
-    // A call's scope that no closure kept goes back here when its call has committed.
-    [ThreadStatic] private static Stack<Avm1LexicalScope>? s_free;
-
+    // A call's scope that no closure kept goes back to the pool when its call has committed.
     public static Avm1LexicalScope Rent(Avm1LexicalScope? parent)
     {
-        if ((s_free ??= new()).TryPop(out var scope))
+        if (Avm1ScratchPool.Current.Scopes.TryPop(out var scope))
         {
             scope.Parent = parent;
             return scope;
@@ -42,13 +40,13 @@ internal sealed class Avm1LexicalScope(Avm1LexicalScope? parent = null)
 
     public static void Return(Avm1LexicalScope scope)
     {
-        if (scope.Captured || s_free!.Count >= 256)
+        if (scope.Captured || Avm1ScratchPool.Current.Scopes is not { Count: < 256 } free)
             return;
         Array.Clear(scope._values, 0, scope._count); // keep nothing alive from the finished call
         Array.Clear(scope._names, 0, scope._count);
         scope._count = 0;
         scope.Parent = null;
-        s_free.Push(scope);
+        free.Push(scope);
     }
 
     public bool ContainsOwn(string name) => indexOf(name) >= 0;
