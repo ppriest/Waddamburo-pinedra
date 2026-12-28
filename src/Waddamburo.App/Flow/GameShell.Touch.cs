@@ -16,12 +16,20 @@ internal sealed partial class GameShell
         if (SceneTextures.Upscaler is { } upscaler)
             upscaler.Paused = Scenes.OnLane || Bake?.Running == true;
         if (_libraries.MetadataCache is { } metadataCache)
-            // Not during the attract demo: its notice shows there, and a held check stayed on screen the whole demo.
-            metadataCache.Paused = Scenes.OnLane && !_gameplay.Demo;
+            // Not during the attract demo: its notice shows there, and a held check stayed on screen the whole demo. A
+            // scene that loads waits for the same disk.
+            metadataCache.Paused = Scenes.OnLane && !_gameplay.Demo || _presenter.LoadingAhead;
         if (_notices is not null)
             _notices.Toasts = Arcade.Notifications;
         tickCards();
         publishTouch();
+    }
+
+    /// <summary>The check of the libraries' folders waits, until the next tick: a scene switch reads the same disk.</summary>
+    public void HoldLibraryCheck()
+    {
+        if (_libraries.MetadataCache is { } metadataCache)
+            metadataCache.Paused = true;
     }
 
     // The startup screens (boot to title) of a skin: a touch anywhere goes on to the entry, no buttons of ours either.

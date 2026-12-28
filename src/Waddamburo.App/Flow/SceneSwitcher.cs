@@ -172,6 +172,7 @@ internal sealed class SceneSwitcher(
         presenter.ReleaseScene(Active.Id != FlowScenes.Boot ? Active : null);
         var released = Stopwatch.GetTimestamp();
         presenter.Switching = true;
+        shell.HoldLibraryCheck();
         try
         {
             HangWatch.At("loading the next scene");

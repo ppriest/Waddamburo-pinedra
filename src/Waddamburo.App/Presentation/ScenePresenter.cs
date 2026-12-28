@@ -262,6 +262,9 @@ internal sealed class ScenePresenter(SdlApplication application, DirectoryLumenM
     /// </summary>
     public bool Switching { get; set; }
 
+    /// <summary>The next scene's movies are being read and decoded in the background.</summary>
+    public bool LoadingAhead => movies.HasPrefetches && !movies.PrefetchComplete;
+
     /// <summary>The kept copy of a movie, for the content source (the loading thread; the main one waits).</summary>
     public LumenMovieContent? Reuse(string archiveId, string movieId) =>
         Switching && _kept.TryGetValue((archiveId, movieId), out var kept) ? kept.Content : null;

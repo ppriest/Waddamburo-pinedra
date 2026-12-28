@@ -235,7 +235,7 @@ public sealed class DirectoryLumenMovieContentSource : IScopedLumenMovieContentS
     public void ForgetDecodeArchive() => _warmArchive = null;
 
     /// <summary>Every prefetched movie not yet taken is decoded (or failed, which its load reports).</summary>
-    public bool PrefetchComplete => _prefetched.Values.All(static task => task.IsCompleted);
+    public bool PrefetchComplete => _prefetched.All(static movie => movie.Value.IsCompleted);
 
     /// <summary>A prefetch waits (decoding or decoded, not yet taken by a load).</summary>
     public bool HasPrefetches => !_prefetched.IsEmpty;
