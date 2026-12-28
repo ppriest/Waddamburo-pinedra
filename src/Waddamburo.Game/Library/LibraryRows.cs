@@ -373,6 +373,8 @@ public sealed class LibraryRows
             clearRow(movie, index);
             _published.Remove(index);
         }
+        // These look up every chart's best score, for every row: only for a movie that shows them.
+        var (scores, crowned) = (movie.MayRead("row.scores"), movie.MayRead("row.crown") || movie.MayRead("row.crownCourse"));
         for (var index = _window.First; index < end; index++)
         {
             if (!all && _published.Contains(index))
@@ -403,9 +405,9 @@ public sealed class LibraryRows
             for (var side = 0; side < 2; side++)
             {
                 movie.PublishItem("row.crowns", index, text(CourseCrowns?.Invoke(node, side)), side + 1);
-                movie.PublishItem("row.scores", index, text(CourseScores?.Invoke(node, side)), side + 1);
+                movie.PublishItem("row.scores", index, text(scores ? CourseScores?.Invoke(node, side) : null), side + 1);
             }
-            var crown = Crown?.Invoke(node);
+            var crown = crowned ? Crown?.Invoke(node) : null;
             movie.PublishItem("row.crown", index, text(crown?.Crown));
             movie.PublishItem("row.crownCourse", index, text(crown?.Course));
             movie.PublishItem("row.rank", index, node.Tag is Waddamburo.Game.Dan.DanCourseStatus course

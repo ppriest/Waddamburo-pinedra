@@ -53,6 +53,19 @@ public sealed class DeclaredTests
     }
 
     [Fact]
+    public void AMovieMayReadAValueItsTextsNameOrCouldMakeUp()
+    {
+        Assert.False(load().MayRead("row.crown"));
+        Assert.True(load(stop: "Wd.get('row.crown', 0); stop();").MayRead("row.crown"));
+        Assert.False(load(stop: "Wd.get('row.crowns', 0); stop();").MayRead("row.crown")); // another value
+        Assert.True(load(stop: "var part = 'crown'; Wd.get('row.' + part, 0); stop();").MayRead("row.crown"));
+        Assert.True(load(Movie.Replace("play.score", "song.title")).MayRead("song.title")); // a bound text field
+        var mirrored = load();
+        mirrored.ProviderTap = static _ => { };
+        Assert.True(mirrored.MayRead("row.crown"));
+    }
+
+    [Fact]
     public void AMovieReadsTheMusicWhenAnythingOfItNamesIt()
     {
         Assert.False(load().ReadsMusic);

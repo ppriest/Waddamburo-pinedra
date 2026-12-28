@@ -64,13 +64,38 @@ public sealed partial class LumenPlayer
     private bool? _readsMusic;
     private bool _asksMusic;
 
-    private bool namesMusic()
+    private bool namesMusic() => named(static text => text.Contains(Music, StringComparison.Ordinal));
+
+    // A text of the movie's scripts or fields, or a name its package shows, tints or jumps by.
+    private bool named(Func<string, bool> matches) =>
+        _movie.Strings.Any(text => matches(text.Value))
+        || Shows?.Values.Any(show => matches(show.Name)) == true
+        || Tints?.Values.Any(matches) == true
+        || Ons?.Values.Any(rules => rules.Any(rule => matches(rule.Name))) == true;
+
+    private readonly Dictionary<string, bool> _mayRead = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Whether the movie can read this value, for one that takes work to find: a text of it holds the name or could begin
+    /// it ("row."), or it is mirrored (<see cref="ProviderTap"/>).
+    /// </summary>
+    public bool MayRead(string name)
     {
-        static bool named(string text) => text.Contains(Music, StringComparison.Ordinal);
-        return _movie.Strings.Any(static text => named(text.Value))
-            || Shows?.Values.Any(static show => named(show.Name)) == true
-            || Tints?.Values.Any(static tint => named(tint)) == true
-            || Ons?.Values.Any(static rules => rules.Any(static rule => named(rule.Name))) == true;
+        ArgumentNullException.ThrowIfNull(name);
+        if (ProviderTap is not null || _providerAsked.Contains(name))
+            return true;
+        if (_mayRead.TryGetValue(name, out var known))
+            return known;
+        var prefix = name[..(name.IndexOf('.', StringComparison.Ordinal) + 1)];
+        return _mayRead[name] = named(text => text.EndsWith(prefix, StringComparison.Ordinal) || holds(text, name));
+
+        static bool holds(string text, string name)
+        {
+            for (var at = text.IndexOf(name, StringComparison.Ordinal); at >= 0; at = text.IndexOf(name, at + 1, StringComparison.Ordinal))
+                if (at + name.Length == text.Length || !char.IsLetterOrDigit(text[at + name.Length])) // not row.crowns for row.crown
+                    return true;
+            return false;
+        }
     }
 
     private const string Music = "music.";
