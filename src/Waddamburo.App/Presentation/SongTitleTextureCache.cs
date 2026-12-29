@@ -296,9 +296,9 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
         if (request.Draw is { } draw)
             return supersampled(rasterScale, scale => draw((int)scale));
         if (request.Kind == TitleTextureKind.Description)
-            return supersampled(rasterScale, scale => FolderArtPainter.Description(request.Text, _fontPath, request.OutlineRgb, (int)scale));
+            return supersampled(rasterScale, scale => FolderArtPainter.Description(request.Text, _fontPath, request.OutlineRgb, (int)scale), asArt: true);
         if (request.Kind == TitleTextureKind.SongList)
-            return supersampled(rasterScale, scale => FolderArtPainter.SongList(request.Text, _fontPath, (int)scale));
+            return supersampled(rasterScale, scale => FolderArtPainter.SongList(request.Text, _fontPath, (int)scale), asArt: true);
         if (request.Art is { } art)
             return request.Part == FolderArtPart.Box
                 ? (art.Style is FolderArtStyle.Original or FolderArtStyle.Nijiiro ? _normalModeBox.Value
@@ -349,12 +349,15 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
     // Titles are drawn at twice their scale and averaged down 2x2: the black outline's edge (a distance from a
     // thresholded glyph, so it followed the pixel grid in steps) comes out as smooth as the game's own text.
     // The native rasterizer stops at 4x; past that a title is drawn at its own scale.
-    private static RgbaTextSurface supersampled(uint scale, Func<uint, RgbaTextSurface> render)
+    // asArt: at half that size where the game's own art is kept so. A folder's song list took 12 ms of a frame to upload
+    // on the MiSTer.
+    private RgbaTextSurface supersampled(uint scale, Func<uint, RgbaTextSurface> render, bool asArt = false)
     {
         if (scale * 2 > 4)
             return render(scale);
         var large = render(scale * 2);
-        var (width, height) = (large.Width / 2, large.Height / 2);
+        var by = asArt && _application.GlArtSize == "half" ? 4 : 2;
+        var (width, height) = (large.Width / (uint)by, large.Height / (uint)by);
         var length = checked((int)(width * height * 4));
         var pixels = TitlePixels.Rent(length);
         Array.Clear(pixels, 0, length);
@@ -365,10 +368,10 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
             {
                 // Premultiplied average: transparent pixels add no colour.
                 float alpha = 0, red = 0, green = 0, blue = 0;
-                for (var dy = 0; dy < 2; dy++)
-                    for (var dx = 0; dx < 2; dx++)
+                for (var dy = 0; dy < by; dy++)
+                    for (var dx = 0; dx < by; dx++)
                     {
-                        var index = (y * 2 + dy) * stride + (x * 2 + dx) * 4;
+                        var index = (y * by + dy) * stride + (x * by + dx) * 4;
                         var a = source[index + 3];
                         alpha += a;
                         red += source[index] * a;
@@ -382,7 +385,7 @@ internal sealed class SongTitleTextureCache : ISongBoardTextureService, IDisposa
                     pixels[output + 1] = (byte)Math.Round(green / alpha);
                     pixels[output + 2] = (byte)Math.Round(blue / alpha);
                 }
-                pixels[output + 3] = (byte)Math.Round(alpha / 4);
+                pixels[output + 3] = (byte)Math.Round(alpha / (by * by));
             }
         large.Pool?.Return(large.Pixels);
         return new RgbaTextSurface(width, height, pixels) { Pool = TitlePixels };

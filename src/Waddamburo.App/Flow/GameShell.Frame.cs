@@ -139,12 +139,23 @@ internal sealed partial class GameShell
         ?? _songBackgrounds.Resolve(surface)
         ?? songTool(surface) ?? Titles.Resolve(surface);
 
+    private bool _songToolsDrawn;
+
     private RenderTextureId? songTool(LumenNativeSurfaceKey surface)
     {
         if (!surface.Value.StartsWith("songTool", StringComparison.Ordinal))
             return null;
         var hits = Application.TouchHits;
         var now = SdlApplication.TicksNs;
+        if (!_songToolsDrawn)
+        {
+            // With the first ones, as Song Select comes in: how they look over a song. Drawn at the first song the cursor
+            // reached, they held that frame for 25 ms on the MiSTer.
+            _songToolsDrawn = true;
+            TouchDrumOverlay.ScoresQuad(Painter, enabled: true);
+            TouchDrumOverlay.FavouriteQuad(Painter, hits, now, movie: true);
+            TouchDrumOverlay.FavouriteQuad(Painter, hits, now, marked: true, movie: true);
+        }
         return surface.Value switch
         {
             "songTool_scores.show" => TouchDrumOverlay.ScoresQuad(Painter, SongSelectFlow.GreenSongFocused && ScoresAllowed).Texture,

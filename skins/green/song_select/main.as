@@ -154,6 +154,9 @@ _global.SWAP_DISTANCE = 600; // clear the title tab before changing artwork
 _global.SWAP_TIME = 14; // frames a board drops or rises when a library swaps the list
 _global.SWAP_STAGGER = 2; // frames between neighbouring boards' drops
 _global.SCAN_ROWS = 200; // rows read per window (rows.window's limit)
+_global.SCAN_TICKS = 12; // an opening folder's rows are read over so many ticks: its decide animation leaves 14
+_global.SCAN_LEAST = 16; // but at least so many rows a tick
+_global.BOARD_REACH = 80; // a board this far past the edge of the stage is out of sight
 _global.EVENT_STYLE = "イベント"; // feature art or a generated folder name
 // The by-difficulty folder and its scene. A pick is an index of the engine's stars.songs: course * 10 + ★ - 1.
 _global.STAR_STYLE = "むずかしさから曲をえらぶ";
@@ -1999,13 +2002,16 @@ class GreenStarBoards extends MovieClip {
 class GreenListLogic {
     var proposed;
     var root; var ls; var scanning; var scanNext; var scanWait; var scanThen; var rowCount;
+    var scanStep; // rows read a tick
+    var undressed; // the slots an opening or closing folder still has to dress, in turn
     var hitter = 0;
     var mKind; var mReplace; var mExit; var mDepth; var mOpen; var mCount; var mStyle; var mLevels; var mCrowns;
     var mBadges; var mSupport; var mSongRead; var mRolls; var badgeTicks; var newRanks; var rankWait;
     var entries; var cur; var dir; var lib; var lastPos; var pending; var t; var nextStep;
     var dmy0; var home; var side0; var sideDone; var bgLabel; var bgFade; var detailFade;
     var hits; var inputTick; var timedOut; var autoWait;
-    var sync; var crossing; var widened; var resumeFrame; var fresh;
+    var sync; var crossing; var widened; var resumeFrame; var fresh; var detailOf; var rolling; var ahead;
+    var ring; // the number (in SLOTS) of the clip standing at each place: a step passes the clips on, still dressed
 
     function GreenListLogic(root) {
         this.root = root;
@@ -2021,7 +2027,8 @@ class GreenListLogic {
     }
 
     function clip() { return this.root.genreSelect_; }
-    function slot(i) { return this.root.genreSelect_[SLOTS[i]]; }
+    // The board standing at a place, left to right.
+    function slot(i) { return this.root.genreSelect_[SLOTS[this.ring[i]]]; }
 
     function hideOtherLayers() {
         this.root.courseSelect_._visible = false;
@@ -2042,7 +2049,11 @@ class GreenListLogic {
         g._visible = true;
         g.gotoAndStop("init");
         this.home = [];
-        for (var i = 0; i < SLOTS.length; i++) this.home.push(this.slot(i)._x);
+        this.ring = [];
+        for (var i = 0; i < SLOTS.length; i++) {
+            this.ring.push(i);
+            this.home.push(this.slot(i)._x);
+        }
         g.dmyL1_._visible = false;
         g.dmyC_._visible = false;
         g.dmyR1_._visible = false;
@@ -2067,7 +2078,9 @@ class GreenListLogic {
         this.scanWait = 2; // the engine shows a change from its next publish
         this.mKind = []; this.mReplace = []; this.mExit = []; this.mDepth = []; this.mOpen = []; this.mCount = []; this.mStyle = []; this.mLevels = []; this.mCrowns = [];
         this.mBadges = []; this.mSupport = []; this.mSongRead = []; this.mRolls = [];
-        Wd.request("rows.window", 0, SCAN_ROWS);
+        // The engine tells the rows of an opening folder as they are read, not all in one tick.
+        this.scanStep = then == "open" ? SCAN_LEAST : SCAN_ROWS;
+        Wd.request("rows.window", 0, Math.min(SCAN_ROWS, 2 * this.scanStep));
     }
 
     // ponytail: a whole read per change (rows / 200 frames, hidden under the folder animations); reading only the
@@ -2080,38 +2093,53 @@ class GreenListLogic {
         var n = Wd.get("rows.count");
         if (n == undefined) return false;
         var first = this.scanNext;
-        if (first < n && Wd.get("row.kind", first) == undefined) {
-            Wd.request("rows.window", first, SCAN_ROWS); // again: the first frames come before the engine takes requests
+        if (this.scanStep < SCAN_ROWS) this.scanStep = Math.min(SCAN_ROWS, Math.max(SCAN_LEAST, Math.ceil(n / SCAN_TICKS)));
+        var step = this.scanStep;
+        var end = Math.min(n, first + step);
+        if (first < n && (Wd.get("row.kind", first) == undefined || Wd.get("row.kind", end - 1) == undefined)) {
+            this.askRows(n, first); // again: the first frames come before the engine takes requests
             return false;
         }
-        var end = Math.min(n, first + SCAN_ROWS);
         for (var r = first; r < end; r++) {
-            this.mKind[r] = Wd.get("row.kind", r);
+            var kind = Wd.get("row.kind", r);
+            this.mKind[r] = kind;
+            this.mDepth[r] = Wd.get("row.depth", r);
+            this.mRolls[r] = Wd.get("row.rolls", r) == true;
+            if (kind == "song" && !this.mRolls[r]) {
+                if (n > SCAN_ROWS) this.readSong(r); // its window is gone by the time its board shows
+                continue;
+            }
             this.mReplace[r] = Wd.get("row.replacesList", r) == true;
             this.mExit[r] = Wd.get("row.exitsList", r) == true;
-            this.mDepth[r] = Wd.get("row.depth", r);
             this.mOpen[r] = Wd.get("row.opened", r) == true;
             this.mCount[r] = Wd.get("row.count", r);
             this.mStyle[r] = Wd.get("row.style", r);
             this.mLevels[r] = Wd.get("row.levels", r);
-            this.mRolls[r] = Wd.get("row.rolls", r) == true;
-            if (n > SCAN_ROWS) this.readSong(r); // its window is gone by the time its board shows
         }
         this.scanNext = end;
         if (end < n) {
-            Wd.request("rows.window", end, SCAN_ROWS);
-            this.scanWait = 1;
+            this.askRows(n, end);
+            if (step == SCAN_ROWS) this.scanWait = 1;
             return false;
         }
         this.rowCount = n;
         return true;
     }
 
-    // What only a song's board shows (badges, support songs, crowns): read as its board first does, not for a whole
-    // folder in the tick that opens it.
+    // The next rows to read and the ones after them. A list that fits one window keeps those before in it: a song's are
+    // read as its board shows.
+    function askRows(n, from) {
+        var first = n > SCAN_ROWS ? from : 0;
+        Wd.request("rows.window", first, Math.min(SCAN_ROWS, from - first + 2 * this.scanStep));
+    }
+
+    // What only a song's board shows (its style, stars, badges, support songs, crowns): read as its board first does, not
+    // for a whole folder in the tick that opens it.
     function readSong(r) {
         if (this.mSongRead[r] || this.mKind[r] != "song" || this.mRolls[r]) return;
         this.mSongRead[r] = true;
+        this.mStyle[r] = Wd.get("row.style", r);
+        this.mLevels[r] = Wd.get("row.levels", r);
         this.mBadges[r] = songBadges(r);
         this.mSupport[r] = Wd.get("row.support", r);
         for (var side = 0; side < 2; side++) {
@@ -2150,17 +2178,21 @@ class GreenListLogic {
     }
 
     function pushFolder(e, f, base) {
-        var songs = [];
-        for (var r = f + 1; r < this.rowCount && this.mDepth[r] > base; r++)
-            if (this.mDepth[r] == base + 1 && this.mKind[r] != "back") songs.push(r);
-        var rows = [-1];
-        for (var i = 0; i < songs.length; i++) {
-            if (i > 0 && i % BACK_INTERVAL == 0) rows.push(-1);
-            rows.push(songs[i]);
+        var depth = this.mDepth;
+        var kind = this.mKind;
+        var n = this.rowCount;
+        var from = e.length;
+        var songs = 0;
+        e.push({kind: "back", row: f, folder: f, pos: 0});
+        var pos = 1;
+        for (var r = f + 1; r < n && depth[r] > base; r++) {
+            if (depth[r] != base + 1 || kind[r] == "back") continue;
+            if (songs > 0 && songs % BACK_INTERVAL == 0) e.push({kind: "back", row: f, folder: f, pos: pos++});
+            e.push({kind: "song", row: r, folder: f, pos: pos++});
+            songs++;
         }
-        rows.push(-1);
-        for (var k = 0; k < rows.length; k++)
-            e.push({kind: rows[k] < 0 ? "back" : "song", row: rows[k] < 0 ? f : rows[k], folder: f, pos: k, size: rows.length});
+        e.push({kind: "back", row: f, folder: f, pos: pos++});
+        for (var k = 0; k < pos; k++) e[from + k].size = pos;
     }
 
     // The board showing a row (a song, a closed folder), else a board of the open folder it is.
@@ -2197,29 +2229,110 @@ class GreenListLogic {
 
     // ---- Drawing the boards. ----
 
-    function dressSlots() {
+    // stepped: the clips moved on with their rows, so only those a move touched and those coming in are dressed.
+    function dressSlots(stepped) {
         // The slots now represent different rows. Never tween their new art back from the old positions.
         Wd.request("tween.cut");
         var c = this.centre();
+        var turned = this.badgeTicks >= 60;
         this.badgeTicks = 0;
         this.newRanks = [];
         // Opening a folder places its boards one tick earlier in the fade.
         this.rankWait = this.ls == "open" ? 6 : 5;
+        this.rolling = false;
         for (var i = 0; i < SLOTS.length; i++) {
             var b = this.slot(i);
             b._x = this.home[i];
+            var e = this.entry(i - CENTER);
+            var inCentreFolder = e.folder >= 0 && e.folder == c.folder;
+            if (e.rolls) this.rolling = true;
+            if (stepped && this.showsAlready(b, e)) {
+                if (b.asDressed && b.inCentreFolder == inCentreFolder) {
+                    if (e.badges != undefined) this.keepBadges(b.accessory_, e, turned);
+                    continue;
+                }
+                // The shine belongs to the song, including while its spine is in the centre.
+                if (e.badges != undefined && e.badges.rank > 0) e.rankFrame = b.accessory_.rank_._currentframe;
+            }
             b._y = 0;
             b._alpha = 100;
             b._visible = true;
-            var e = this.entry(i - CENTER);
-            if (e.kind == "song") {
-                this.readSong(e.row);
-                e.crowns = this.mCrowns[e.row];
-                e.badges = this.mBadges[e.row];
-            }
-            b.dress(e, i, this.styleOf(e), this.folderStyleOf(e), e.folder >= 0 && e.folder == c.folder);
-            if (e.kind == "song") this.dressRank(b.accessory_.rank_, e);
+            this.dressBoard(i, b, e, inCentreFolder);
         }
+    }
+
+    // The rows are read anew when a folder opens or closes: the boards of the other folders look the same.
+    function showsAlready(b, e) {
+        if (b.entry == e) return true;
+        if (e.kind != "genre" || b.entry.kind != "genre" || b.style != this.styleOf(e) || !hasGenreArt(b.style)) return false;
+        b.entry = e;
+        return true;
+    }
+
+    // While a folder opens or closes, the boards beside it are dressed one a tick, out of sight: an opening one's once its
+    // frame has pushed them there, a closing one's before they come back.
+    function dressMoving() {
+        var left = this.undressed;
+        if (left == undefined || left.length == 0) return;
+        var opens = this.ls == "open";
+        var c = this.centre();
+        var sight = Wd.get("stage.width") / 2 + BOARD_REACH;
+        var rest = [];
+        var done = false;
+        for (var k = 0; k < left.length; k++) {
+            var i = left[k];
+            var b = this.slot(i);
+            var seen = i != CENTER && Math.abs(b._x - this.home[CENTER]) < sight;
+            if (opens ? seen || done : !seen && done) {
+                rest.push(i);
+                continue;
+            }
+            var e = this.entry(i - CENTER);
+            var inCentreFolder = e.folder >= 0 && e.folder == c.folder;
+            if (!(b.asDressed && b.inCentreFolder == inCentreFolder && this.showsAlready(b, e))) {
+                this.dressBoard(i, b, e, inCentreFolder);
+                if (e.rolls) this.rolling = true;
+                if (!seen) done = true;
+            }
+            if (opens) continue;
+            b._alpha = 100;
+            b._visible = true;
+        }
+        this.undressed = rest;
+    }
+
+    // The folder stands open or closed: every board in its place, those not dressed on the way now.
+    function dressMoved() {
+        this.undressed = undefined;
+        for (var i = 0; i < SLOTS.length; i++) {
+            var b = this.slot(i);
+            b._alpha = 100;
+            b._visible = true;
+        }
+        this.dressAll(false, true);
+    }
+
+    function dressBoard(i, b, e, inCentreFolder) {
+        if (e.kind == "song") {
+            this.readSong(e.row);
+            e.crowns = this.mCrowns[e.row];
+            e.badges = this.mBadges[e.row];
+        }
+        b.dress(e, this.ring[i], this.styleOf(e), this.folderStyleOf(e), inCentreFolder);
+        if (e.kind == "song") this.dressRank(b.accessory_.rank_, e);
+    }
+
+    // The board the running move leaves out of sight turns into the one it brings in at the other end.
+    function dressAhead() {
+        var e = this.entry(this.dir * (CENTER + 1));
+        var i = this.dir > 0 ? 0 : SLOTS.length - 1;
+        this.dressBoard(i, this.slot(i), e, e.folder >= 0 && e.folder == this.entry(this.dir).folder);
+    }
+
+    // A board that moved on as it is: its first badge again, and a shine not begun yet waits anew.
+    function keepBadges(accessory, e, turned) {
+        if (turned && e.badges.spine.length > 1) showBadge(accessory.icon_, e.badges.spine, 0);
+        if (e.badges.rank > 0 && accessory.rank_._visible && !(accessory.rank_._currentframe > 1)) this.newRanks.push(accessory.rank_);
     }
 
     function dressRank(clip, e) {
@@ -2237,10 +2350,10 @@ class GreenListLogic {
         e.rankFrame = undefined;
     }
 
-    function dressAll(passing) {
+    function dressAll(passing, stepped) {
         var keep = this.widened;
         this.widened = false;
-        this.dressSlots();
+        this.dressSlots(stepped);
         // A chained move needs the shifted spines and folder edges, but never rests on this row.
         if (!passing) this.showCentre(!keep);
         this.frameFolder();
@@ -2345,6 +2458,10 @@ class GreenListLogic {
     function dressDetail(c, fade, moving) {
         var g = this.clip();
         if (!moving) this.slot(CENTER).expand(true);
+        // The move that ends here already showed it.
+        var shown = this.detailOf == c && !fade && !moving && this.detailWait == undefined;
+        this.detailOf = moving && c.kind == "song" && !this.mRolls[c.row] ? c : undefined;
+        if (shown) return;
         var detail = g.musicDetail_;
         if (c.kind == "genre") {
             g.expand_._alpha = 0;
@@ -2401,10 +2518,10 @@ class GreenListLogic {
 
     // The random song's board: other titles and stars on every frame, until the course select takes over.
     function roll() {
-        if (this.scanning || this.entries.length == 0) return;
+        if (!this.rolling || this.scanning || this.entries.length == 0) return;
         for (var i = 0; i < SLOTS.length; i++) {
             var e = this.entry(i - CENTER);
-            if (e.kind == "song" && this.mRolls[e.row]) Wd.request("row.art", e.row, "song_name" + i, "rollingSpine");
+            if (e.kind == "song" && this.mRolls[e.row]) Wd.request("row.art", e.row, "song_name" + this.ring[i], "rollingSpine");
         }
         var c = this.centre();
         if (c.kind != "song" || !this.mRolls[c.row] || this.ls == "move" || this.ls == "scroll") return;
@@ -2809,9 +2926,10 @@ class GreenListLogic {
             this.cur = this.entryOf(this.pending);
             if (this.ls == "closing") return this.closed(); // the frame closed first
             // The outside spines ride in from the current edges, ending at their home positions.
-            this.dressSlots();
-            this.slot(CENTER).expand(true);
+            Wd.request("tween.cut");
             this.side0 = [sideEdge(0), sideEdge(0)];
+            for (var i = 0; i < SLOTS.length; i++) if (i != CENTER) this.slot(i)._visible = false;
+            this.undressed = [7, 5, 8, 4, 9, 3, 10, 2, 11, 1, 12, 0]; // as they come into sight
         } else if (then == "replace") {
             this.lastPos = {};
             this.pending = Wd.get("selected.row");
@@ -2866,6 +2984,7 @@ class GreenListLogic {
         // Start preview and ranking lookup on the hit, before the widening animation.
         this.preview(this.entry(d));
         this.dir = d;
+        this.ahead = 0;
         this.ls = "move";
         this.nextStep = this.inputTick + LIST_STEP_TICKS;
         this.cursorShown(false);
@@ -2875,6 +2994,7 @@ class GreenListLogic {
     function moveTick(left, right) {
         this.follow();
         this.syncTick();
+        if (this.ahead > 0 && --this.ahead == 0) this.dressAhead();
         // A rapid Ka can advance before the cursor reappears on the skip label.
         if (this.inputTick < this.nextStep) return;
         if (left && right) return;
@@ -2988,6 +3108,7 @@ class GreenListLogic {
         var sides = [f.left_, f.right_];
         var mid = this.home[CENTER];
         for (var s = 0; s < 2; s++) {
+            if (this.sync[s] < 0 && sides[s].still) continue; // its end is out of sight: it stands where it rests
             var d = this.sync[s] < 0 ? 1000 : (s == 0 ? mid - this.slot(this.sync[s])._x : this.slot(this.sync[s])._x - mid);
             sides[s].setEdge(sideEdge(d));
         }
@@ -3007,22 +3128,25 @@ class GreenListLogic {
             tab.name._alpha = 100;
         }
         this.crossing = undefined;
-        // The shine belongs to the song, including while its spine is in the centre.
-        for (var i = 0; i < SLOTS.length; i++) {
-            var old = this.entry(i - CENTER);
-            if (old.badges != undefined && old.badges.rank > 0 && i - this.dir >= 0 && i - this.dir < SLOTS.length)
-                old.rankFrame = this.slot(i).accessory_.rank_._currentframe;
-        }
         this.cur = wrap(this.cur + this.dir, this.entries.length);
-        this.dressAll(passing);
+        var ring = [];
+        for (var k = 0; k < SLOTS.length; k++) ring.push(this.ring[wrap(k + this.dir, SLOTS.length)]);
+        this.ring = ring;
+        this.dressAll(passing, true);
         if (passing && crossed && this.centre().folder >= 0) this.headers();
     }
 
     function finishMove() {
         // The list stops while the incoming folder is still widening. Continue
         // its playhead on the newly assigned centre slot.
-        if (this.widened && this.entry(this.dir).kind == "genre")
+        var genre = this.entry(this.dir).kind == "genre";
+        if (this.widened && genre)
             this.resumeFrame = this.slot(CENTER + this.dir).base_.expand_._currentframe;
+        // The board that left the centre is a plain one again, and the widened one is as dressDetail leaves it.
+        if (this.crossing == undefined) {
+            this.slot(CENTER).asDressed = true;
+            if (this.widened && !genre) this.slot(CENTER + this.dir).asDressed = true;
+        }
         this.shiftBoards(false);
         this.ls = "idle";
         this.cursorShown(true);
@@ -3064,6 +3188,7 @@ class GreenListLogic {
         } else if (label == "appear_md_right" || label == "appear_md_left") {
             var shown = this.entry(this.dir);
             if (shown.kind != "genre") this.dressDetail(shown, true, true);
+            this.ahead = 2; // the tick after the detail's
         }
     }
 
@@ -3213,6 +3338,7 @@ class GreenListLogic {
         this.side0 = [f.left_.edge(), f.right_.edge()];
         f.left_.open(Math.min(c.pos, 5), style);
         f.right_.open(Math.min(c.size - 1 - c.pos, 5), style);
+        this.undressed = [CENTER, 12, 0, 11, 1, 10, 2, 9, 3, 8, 4, 7, 5]; // the outermost leave first
     }
 
     // The boards beside an opening (closing) folder follow its frame's edges.
@@ -3224,6 +3350,7 @@ class GreenListLogic {
             if (i == CENTER) continue;
             this.slot(i)._x = this.home[i] + (i < CENTER ? dl : dr);
         }
+        this.dressMoving();
     }
 
     function sideFinished(label) {
@@ -3237,7 +3364,7 @@ class GreenListLogic {
     }
 
     function opened() {
-        this.dressAll();
+        this.dressMoved();
         var c = this.centre();
         if (c.kind == "song") Wd.request("select.row", c.row);
         for (var i = 0; i < SLOTS.length; i++) {
@@ -3296,7 +3423,7 @@ class GreenListLogic {
         }
         // Restore the centre border under the title while the provider refreshes the outside rows.
         var b = this.slot(CENTER);
-        b.dress({kind:"genre", row:c.folder, folder:-1}, CENTER, style, style, false);
+        b.dress({kind:"genre", row:c.folder, folder:-1}, this.ring[CENTER], style, style, false);
         b.expand(true);
         b._alpha = 100;
         b._visible = true;
@@ -3307,7 +3434,7 @@ class GreenListLogic {
     }
 
     function closed() {
-        this.dressAll();
+        this.dressMoved();
         this.clip().genreFolder_._visible = true;
         this.ls = "folderclose";
         this.clip().gotoAndPlay("フォルダを閉じる");
@@ -3477,15 +3604,18 @@ class GreenBoard extends MovieClip {
     function FeatureNameTateSet() { featureSlot(this.accessory_, "tate"); }
     function FeatureIconSet() { featureSlot(this.folderaccessory_.icon_, "icon"); }
     var entry; var fill; var state; var style; var split;
-    var folderStyle; var edge;
-    var asDressed; // a song's board nothing has touched since dress()
+    var folderStyle; var edge; var inCentreFolder;
+    var asDressed; // nothing has touched it since dress()
 
+    // slot: the clip's own number, for the names of its fills.
     function dress(e, slot, style, folderStyle, inCentreFolder) {
         if (folderStyle == undefined) folderStyle = style;
+        var song = e.kind == "song" && this.entry.kind == "song";
         this.entry = e;
+        this.inCentreFolder = inCentreFolder;
         var edge = e.folder < 0 || inCentreFolder ? "none" : e.size == 1 ? "both" : e.pos == 0 ? "first" : e.pos == e.size - 1 ? "last" : "middle";
         // Most boards of a step through a folder: another song, the same board.
-        if (this.asDressed && e.kind == "song" && this.style == style && this.folderStyle == folderStyle && this.edge == edge) {
+        if (this.asDressed && song && this.style == style && this.folderStyle == folderStyle && this.edge == edge) {
             this.dressSong(e, slot);
             return;
         }
@@ -3543,7 +3673,7 @@ class GreenBoard extends MovieClip {
         if (back) this.accessory_._visible = false;
         this.pieces(e, inCentreFolder);
         this.expand(false);
-        this.asDressed = e.kind == "song";
+        this.asDressed = true;
     }
 
     function dressSong(e, slot) {
@@ -3639,6 +3769,7 @@ class GreenBoard extends MovieClip {
 // opening and closing on its folder_ clip, which calls FinishTween("end_open" / "end_close") when done.
 class GreenSide extends MovieClip {
     var moved; // setEdge placed the edge: its own open/close tween no longer moves it
+    var still; var level; var style; // as rest() left it
 
     // A script-placed clip stays off its timeline, so the side is placed anew (its opening twin holds other clips).
     function renew(level) {
@@ -3658,11 +3789,16 @@ class GreenSide extends MovieClip {
     function setEdge(x) {
         var e = this.folder_.edge_;
         this.moved = true;
+        this.still = false;
         e._x = x;
         this.folder_.body_._xscale = 100 * (e._x - this.folder_.body_._x) / 8;
     }
 
     function rest(level, style) {
+        if (this.still && this.level == level && this.style == style) return;
+        this.still = true;
+        this.level = level;
+        this.style = style;
         this.renew(level);
         this.gotoAndStop(SIDE_LABELS_CLOSE[level]);
         this.folder_.gotoAndStop("start_close");
@@ -3670,6 +3806,7 @@ class GreenSide extends MovieClip {
     }
 
     function open(level, style) {
+        this.still = false;
         this.gotoAndStop(SIDE_LABELS_OPEN[level]);
         this.paint(style);
         if (level == 0) return this.FinishTween("end_open"); // nothing to open this side
@@ -3677,6 +3814,7 @@ class GreenSide extends MovieClip {
     }
 
     function close(level, style) {
+        this.still = false;
         this.renew(level);
         this.gotoAndStop(SIDE_LABELS_CLOSE[level]);
         this.paint(style);
