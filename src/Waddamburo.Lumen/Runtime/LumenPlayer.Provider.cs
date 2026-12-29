@@ -25,11 +25,17 @@ public sealed partial class LumenPlayer
 {
     // Drum 0 is "this movie's own"; a state's index is -1, a list's places their own (no key text made per read).
     // Name is the name's WdName.Id.
-    private readonly Dictionary<(int Name, int Index, int Drum), LumenHostValue> _provided = [];
+    private readonly Dictionary<ProvidedKey, LumenHostValue> _provided = [];
     private readonly Dictionary<(string Name, int Drum), List<(Avm1FunctionValue Function, Avm1Value This)>> _providerListeners = [];
     private HashSet<string>? _providerWarned;
     private readonly HashSet<string> _providerAsked = new(StringComparer.Ordinal);
     private bool _hasOwnDrum;
+
+    // Hashed for every value told or read: a tuple's own hash mixes its three numbers one after the other.
+    private readonly record struct ProvidedKey(int Name, int Index, int Drum)
+    {
+        public override int GetHashCode() => (Name << 2 | Drum) ^ Index << 14;
+    }
 
     /// <summary>
     /// Takes the movie's <c>Wd.request(name, ...)</c>: null when the engine took it, else why not (the screen that set it
@@ -76,18 +82,29 @@ public sealed partial class LumenPlayer
     private readonly Dictionary<string, bool> _mayRead = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// Whether the movie can read this value, for one that takes work to find: a text of it holds the name or could begin
-    /// it ("row."), or it is mirrored (<see cref="ProviderTap"/>).
+    /// Whether the movie can read this value, for one that takes work to find or to tell: a text of it holds the name or
+    /// could begin it ("row.", "row.cro"), it has asked for it, or it is mirrored (<see cref="ProviderTap"/>).
     /// </summary>
     public bool MayRead(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
-        if (ProviderTap is not null || _providerAsked.Contains(name))
-            return true;
+        return ProviderTap is not null || _providerAsked.Contains(name) || couldName(name);
+    }
+
+    private bool couldName(string name)
+    {
         if (_mayRead.TryGetValue(name, out var known))
             return known;
-        var prefix = name[..(name.IndexOf('.', StringComparison.Ordinal) + 1)];
-        return _mayRead[name] = named(text => text.EndsWith(prefix, StringComparison.Ordinal) || holds(text, name));
+        var stem = name.IndexOf('.', StringComparison.Ordinal) + 1;
+        return _mayRead[name] = named(text => begins(text, name, stem) || holds(text, name));
+
+        // The text ends in the name's first letters, its "row." at least, and those are no name of their own.
+        static bool begins(string text, string name, int stem)
+        {
+            var at = text.LastIndexOf(name[..stem], StringComparison.Ordinal);
+            return at >= 0 && text.Length - at < name.Length && name.AsSpan().StartsWith(text.AsSpan(at))
+                && WdNames.Find(text[at..]) is null;
+        }
 
         static bool holds(string text, string name)
         {
@@ -110,7 +127,18 @@ public sealed partial class LumenPlayer
     /// Told of everything the provider gives this movie, as it is given (a changed state, a list's place, an event): the
     /// skin editor's live link mirrors a running game's movies with it.
     /// </summary>
-    public Action<LumenProvided>? ProviderTap { get; set; }
+    public Action<LumenProvided>? ProviderTap
+    {
+        get;
+        set
+        {
+            field = value;
+            ReadersChanged++;
+        }
+    }
+
+    /// <summary>Moves on whenever a movie can read something <see cref="MayRead"/> said it could not.</summary>
+    public static int ReadersChanged { get; private set; }
 
     /// <summary>Every state and list place this movie holds now (for a link joining late).</summary>
     public IEnumerable<LumenProvided> ProvidedNow() => _provided.Select(static pair => pair.Key.Index >= 0
@@ -124,11 +152,11 @@ public sealed partial class LumenPlayer
     public LumenHostValue ProvidedItem(string name, int index, int drum = 0) => _provided.GetValueOrDefault(own(name, index, drum));
 
     // A movie of no drum reads player 1's where it asks for "its own"; a name of the whole app has no drum.
-    private (int Name, int Index, int Drum) own(string name, int index, int drum) =>
-        WdNames.Find(name) is { } known ? own(known, index, drum) : (-1, index, drum);
+    private ProvidedKey own(string name, int index, int drum) =>
+        WdNames.Find(name) is { } known ? own(known, index, drum) : new(-1, index, drum);
 
-    private (int Name, int Index, int Drum) own(WdName known, int index, int drum) =>
-        (known.Id, index, drum == 0 && !_hasOwnDrum && known.Scope != "app" ? 1 : drum);
+    private ProvidedKey own(WdName known, int index, int drum) =>
+        new(known.Id, index, drum == 0 && !_hasOwnDrum && known.Scope != "app" ? 1 : drum);
 
     private bool hasListeners(string name, int drum) =>
         _providerListeners.ContainsKey((name, drum))
@@ -153,16 +181,43 @@ public sealed partial class LumenPlayer
             throw new ArgumentException($"'{name}' is not a state of the provider (WdNames).", nameof(name));
         // A name of the whole app (credits, the screen) says nothing about which drum the movie belongs to.
         if (drum == 0 && entry.Scope != "app") _hasOwnDrum = true;
-        var key = (entry.Id, -1, drum);
+        var key = new ProvidedKey(entry.Id, -1, drum);
         if (_provided.TryGetValue(key, out var before) ? before == value : value.Kind == LumenHostValueKind.Undefined)
             return;
         if (value.Kind == LumenHostValueKind.Undefined) _provided.Remove(key);
         else _provided[key] = value;
+        if (entry.Scope != "play") _changesOutsidePlay++;
         countChange(name);
         ProviderTap?.Invoke(new(WdKind.State, name, drum, 0, [value]));
         if (hasListeners(name, drum))
             tell(name, drum, [fromHostValue(value)]);
         stateChanged(name);
+    }
+
+    /// <summary>
+    /// This movie is one drum's: what it asks for without a player is that drum's, though it is told of nothing yet
+    /// (<see cref="Publish(string, LumenHostValue, int)"/> without a drum says so too).
+    /// </summary>
+    public void BelongToDrum() => _hasOwnDrum = true;
+
+    // Every change but the play's own values: some of those change each tick, and no set of states holds one.
+    private int _changesOutsidePlay;
+    private (ProvidedStates? States, int Version, int Changes) _held;
+
+    /// <summary>
+    /// Publishes every state of the set. A movie that holds all of it, and has been told nothing else since, is passed
+    /// over: most ticks nothing changed.
+    /// </summary>
+    public void Publish(ProvidedStates states)
+    {
+        ArgumentNullException.ThrowIfNull(states);
+        var changes = _changesOutsidePlay;
+        if (_held == (states, states.Version, changes))
+            return;
+        foreach (var (name, value, drum) in states.All)
+            Publish(name, value, drum);
+        // Held for certain once a whole pass changed nothing: a listener may have had one of them published anew.
+        _held = _changesOutsidePlay == changes ? (states, states.Version, changes) : default;
     }
 
     /// <summary>Sets one place of a list (WdKind.List) for this movie; undefined withdraws it. Listeners get the index and the value.</summary>
@@ -173,11 +228,12 @@ public sealed partial class LumenPlayer
         ArgumentOutOfRangeException.ThrowIfNegative(index);
         // A name of the whole app (credits, the screen) says nothing about which drum the movie belongs to.
         if (drum == 0 && entry.Scope != "app") _hasOwnDrum = true;
-        var key = (entry.Id, index, drum);
+        var key = new ProvidedKey(entry.Id, index, drum);
         if (_provided.TryGetValue(key, out var before) ? before == value : value.Kind == LumenHostValueKind.Undefined)
             return;
         if (value.Kind == LumenHostValueKind.Undefined) _provided.Remove(key);
         else _provided[key] = value;
+        if (entry.Scope != "play") _changesOutsidePlay++;
         countChange(name);
         ProviderTap?.Invoke(new(WdKind.List, name, drum, index, [value]));
         if (hasListeners(name, drum))
@@ -248,8 +304,13 @@ public sealed partial class LumenPlayer
             UsesProvider = true;
             if (arguments.Count > 0 && arguments[0].String is { } name && WdNames.Find(name) is not null)
             {
-                if (_providerAsked.Add(name) && name.StartsWith(Music, StringComparison.Ordinal))
-                    _asksMusic = true;
+                if (_providerAsked.Add(name))
+                {
+                    if (!couldName(name))
+                        ReadersChanged++;
+                    if (name.StartsWith(Music, StringComparison.Ordinal))
+                        _asksMusic = true;
+                }
                 return name;
             }
             // A mistyped name is the quiet failure of a pull API: say so, once, naming the movie.
@@ -263,7 +324,7 @@ public sealed partial class LumenPlayer
         static int drum(IReadOnlyList<Avm1Value> arguments, int at) =>
             arguments.Count > at && arguments[at].TryGetNumber(out var number) && number is 1 or 2 ? (int)number : 0;
         // A list's name takes its index before the player: the key asked for, and where the player argument is.
-        (int Name, int Index, int Drum) asked(string name, IReadOnlyList<Avm1Value> arguments)
+        ProvidedKey asked(string name, IReadOnlyList<Avm1Value> arguments)
         {
             var entry = WdNames.Find(name)!;
             if (entry.Kind != WdKind.List)

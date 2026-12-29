@@ -8,7 +8,8 @@ using Waddamburo.Platform.Sdl.Media;
 namespace Waddamburo.App.Flow;
 
 // The app's and the session's state, told every tick to each movie of ours on stage (free-movies.md, Scopes): the
-// screen, the credits, the network, who plays and their names. Publish tells a movie only what changed.
+// screen, the credits, the network, who plays and their names. Publish tells a movie only what changed, and passes over
+// a movie that holds all of it.
 // ponytail: rebuilt every tick (a few small values); events from the coin bank and the link if it ever shows.
 internal sealed partial class GameShell
 {
@@ -22,6 +23,7 @@ internal sealed partial class GameShell
     private string? _screenName, _screenFrom; // screen.name now and the one before it (screen.from)
 
     private readonly List<Waddamburo.Lumen.Runtime.LumenPlayer> _providerMovies = [];
+    private readonly ProvidedStates _appStates = new(); // what every movie is told alike
     private readonly LumenHostValue[] _playerNames = new LumenHostValue[2];
     private readonly string?[] _boardAvatarPath = new string?[2];
     private readonly Waddamburo.Lumen.Rendering.LumenNativeSurfaceKey[] _boardAvatarKey = new Waddamburo.Lumen.Rendering.LumenNativeSurfaceKey[2];
@@ -160,21 +162,46 @@ internal sealed partial class GameShell
         for (var side = 0; side < 2; side++)
             _playerNames[side] = joined.Contains(side) ? LumenHostValue.FromString(TaikoGuest.Profiles[side]?.DisplayName ?? Strings.T("setup.guest"))
                 : LumenHostValue.Undefined;
+        var states = _appStates;
+        states.Begin();
+        states.Add("screen.name", screen);
+        states.Add("app.platform", s_platform);
+        states.Add("app.arcade", LumenHostValue.FromBoolean(!Arcade.Home));
+        states.Add("app.language", text(Arcade.Language));
+        states.Add("allow.scores", LumenHostValue.FromBoolean(ScoresAllowed));
+        states.Add("screen.from", text(screenFrom));
+        states.Add("stage.width", LumenHostValue.FromNumber(Waddamburo.Lumen.Rendering.LumenStage.Width));
+        states.Add("ui.scale", LumenHostValue.FromNumber(Math.Round(Waddamburo.Lumen.Rendering.LumenStage.UiScale, 3)));
+        states.Add("notices.count", noticeCount);
+        states.Add("credits.freePlay", LumenHostValue.FromBoolean(Coins is null));
+        states.Add("credits.count", number(Coins?.Credits));
+        states.Add("credits.service", Coins is { } bank ? LumenHostValue.FromBoolean(bank.Service) : LumenHostValue.Undefined);
+        states.Add("credits.toJoin", number(Coins?.Missing(joined.Count)));
+        states.Add("credits.toPair", number(Coins?.MissingForPair(joined.Count)));
+        states.Add("credits.shown", LumenHostValue.FromBoolean(!HideArcadeHud));
+        states.Add("network.state", network);
+        states.Add("timer.left", timer);
+        states.Add("timer.shown", LumenHostValue.FromBoolean(!HideArcadeHud));
+        states.Add("card.accepting", card is { } pairing ? LumenHostValue.FromBoolean(pairing.Accepting) : LumenHostValue.Undefined);
+        states.Add("card.code", text(card?.Code));
+        states.Add("card.codeSeconds", card?.Code is null ? LumenHostValue.Undefined : number(card.Value.Seconds));
+        states.Add("card.linking", text(card?.Linking));
+        states.Add("card.linkSeconds", card?.Linking is null ? LumenHostValue.Undefined : number(card.Value.Seconds));
+        states.Add("card.player", text(card?.Player ?? (shown == FlowScenes.Entry ? Hosts.Entry?.Session?.Card?.DisplayName : null)));
+        for (var side = 0; side < 2; side++)
+        {
+            states.Add("player.joined", LumenHostValue.FromBoolean(joined.Contains(side)), side + 1);
+            states.Add("player.name", _playerNames[side], side + 1);
+            states.Add("player.guest", LumenHostValue.FromBoolean(TaikoGuest.Profiles[side]?.Token is null), side + 1);
+        }
+        states.End();
         for (var m = 0; m < movies.Count; m++)
         {
             var movie = movies[m];
-            movie.Publish("screen.name", screen);
-            movie.Publish("app.platform", s_platform);
-            movie.Publish("app.arcade", LumenHostValue.FromBoolean(!Arcade.Home));
-            movie.Publish("app.language", text(Arcade.Language));
-            movie.Publish("allow.scores", LumenHostValue.FromBoolean(ScoresAllowed));
-            movie.Publish("screen.from", text(screenFrom));
+            movie.Publish(states);
             movie.Publish("seat.open", LumenHostValue.FromBoolean(Setup?.IsOpen == true || _playerSetup?.IsOpen == true && movie == Hosts.Entry?.Movie));
             if (movie == Hosts.Entry?.Movie && providerEntry())
                 publishEntryTools(movie);
-            movie.Publish("stage.width", LumenHostValue.FromNumber(Waddamburo.Lumen.Rendering.LumenStage.Width));
-            movie.Publish("ui.scale", LumenHostValue.FromNumber(Math.Round(Waddamburo.Lumen.Rendering.LumenStage.UiScale, 3)));
-            movie.Publish("notices.count", noticeCount);
             if (movie.ReadsMusic)
             {
                 movie.Publish("music.beat", beat is { } now ? LumenHostValue.FromNumber(now.Beat) : LumenHostValue.Undefined);
@@ -205,27 +232,6 @@ internal sealed partial class GameShell
                 movie.SetNativeFill("songBg", SongBackgroundService.CurrentSurface);
                 movie.SetNativeFill("songBg0", SongBackgroundService.Slot0Surface);
                 movie.SetNativeFill("songBg1", SongBackgroundService.Slot1Surface);
-            }
-            movie.Publish("credits.freePlay", LumenHostValue.FromBoolean(Coins is null));
-            movie.Publish("credits.count", number(Coins?.Credits));
-            movie.Publish("credits.service", Coins is { } bank ? LumenHostValue.FromBoolean(bank.Service) : LumenHostValue.Undefined);
-            movie.Publish("credits.toJoin", number(Coins?.Missing(joined.Count)));
-            movie.Publish("credits.toPair", number(Coins?.MissingForPair(joined.Count)));
-            movie.Publish("credits.shown", LumenHostValue.FromBoolean(!HideArcadeHud));
-            movie.Publish("network.state", network);
-            movie.Publish("timer.left", timer);
-            movie.Publish("timer.shown", LumenHostValue.FromBoolean(!HideArcadeHud));
-            movie.Publish("card.accepting", card is { } pairing ? LumenHostValue.FromBoolean(pairing.Accepting) : LumenHostValue.Undefined);
-            movie.Publish("card.code", text(card?.Code));
-            movie.Publish("card.codeSeconds", card?.Code is null ? LumenHostValue.Undefined : number(card.Value.Seconds));
-            movie.Publish("card.linking", text(card?.Linking));
-            movie.Publish("card.linkSeconds", card?.Linking is null ? LumenHostValue.Undefined : number(card.Value.Seconds));
-            movie.Publish("card.player", text(card?.Player ?? (shown == FlowScenes.Entry ? Hosts.Entry?.Session?.Card?.DisplayName : null)));
-            for (var side = 0; side < 2; side++)
-            {
-                movie.Publish("player.joined", LumenHostValue.FromBoolean(joined.Contains(side)), side + 1);
-                movie.Publish("player.name", _playerNames[side], side + 1);
-                movie.Publish("player.guest", LumenHostValue.FromBoolean(TaikoGuest.Profiles[side]?.Token is null), side + 1);
             }
         }
         // ponytail: the boards are told on the screen's first tick, not before its first frame.

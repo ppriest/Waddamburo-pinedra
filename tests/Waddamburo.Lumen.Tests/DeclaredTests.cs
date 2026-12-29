@@ -59,10 +59,20 @@ public sealed class DeclaredTests
         Assert.True(load(stop: "Wd.get('row.crown', 0); stop();").MayRead("row.crown"));
         Assert.False(load(stop: "Wd.get('row.crowns', 0); stop();").MayRead("row.crown")); // another value
         Assert.True(load(stop: "var part = 'crown'; Wd.get('row.' + part, 0); stop();").MayRead("row.crown"));
+        Assert.True(load(stop: "var part = 'own'; Wd.get('row.cr' + part, 0); stop();").MayRead("row.crown"));
+        Assert.False(load(stop: "Wd.get('row.crown', 0); stop();").MayRead("row.crowns")); // a name of its own
         Assert.True(load(Movie.Replace("play.score", "song.title")).MayRead("song.title")); // a bound text field
         var mirrored = load();
+        var changed = LumenPlayer.ReadersChanged;
         mirrored.ProviderTap = static _ => { };
         Assert.True(mirrored.MayRead("row.crown"));
+        Assert.NotEqual(changed, LumenPlayer.ReadersChanged);
+        var odd = load(stop: "this.onEnterFrame = function() { var a = 'ro'; Wd.get(a + 'w.crown', 0); }; stop();");
+        Assert.False(odd.MayRead("row.crown")); // not seen in its texts
+        changed = LumenPlayer.ReadersChanged;
+        odd.Advance();
+        Assert.True(odd.MayRead("row.crown")); // until it has asked
+        Assert.NotEqual(changed, LumenPlayer.ReadersChanged);
     }
 
     [Fact]

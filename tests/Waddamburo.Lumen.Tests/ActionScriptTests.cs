@@ -504,6 +504,44 @@ public sealed class ActionScriptTests
     }
 
     [Fact]
+    public void AMovieHoldsASetOfStatesUntilAnythingChanges()
+    {
+        var (player, reports) = run("""
+            Wd.on("credits.count", function(credits) { report("credits", credits); });
+            Wd.on("player.name", function(name) { report("name", name); }, 1);
+            stop();
+            """);
+        reports.Clear();
+        var states = new ProvidedStates();
+        void tell(int credits, string? name)
+        {
+            states.Begin();
+            states.Add("credits.count", LumenHostValue.FromNumber(credits));
+            if (name is not null) states.Add("player.name", LumenHostValue.FromString(name), 1);
+            states.End();
+            player.Publish(states);
+        }
+        tell(1, "Don");
+        tell(1, "Don"); // nothing changed: not told again, however often
+        tell(1, "Don");
+        var version = states.Version;
+        tell(1, "Don");
+        Assert.Equal(version, states.Version);
+        tell(2, "Don");
+        tell(2, "Don");
+        player.Publish("player.name", LumenHostValue.FromString("Katsu"), 1); // told by someone else in between
+        tell(2, "Don");
+        tell(2, "Don");
+        player.Publish("play.score", LumenHostValue.FromNumber(5), 1); // the play's own: no state of a set
+        tell(2, null);
+        Assert.Equal(["credits,1", "name,Don", "credits,2", "name,Katsu", "name,Don"], reports);
+        Assert.Equal("Don", player.Provided("player.name", 1).AsString());
+        Assert.Equal("Don", player.Provided("player.name").AsString()); // a movie of no drum reads player 1's
+        player.BelongToDrum();
+        Assert.Equal(LumenHostValueKind.Undefined, player.Provided("player.name").Kind);
+    }
+
+    [Fact]
     public void ChangesCountsWhatThePublishedValuesChanged()
     {
         var (player, reports) = run("this.onEnterFrame = function() { report(Wd.changes()); }; stop();");

@@ -150,8 +150,7 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
             built.Everyone = everyone;
             foreach (var (name, value) in built.Published)
                 foreach (var movie in everyone)
-                    if (name.IndexOf('#') is var at and >= 0) movie.PublishItem(name[..at], int.Parse(name.AsSpan(at + 1), System.Globalization.CultureInfo.InvariantCulture), value, built.Drum);
-                    else movie.Publish(name, value, built.Drum);
+                    give(movie, name, value, built.Drum);
         }
         foreach (var ((lane, name), value) in _provided)
             for (var index = 0; index < _lanes.Length; index++)
@@ -165,6 +164,17 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
             _lanes[index].Publish("play.lanes", LumenHostValue.FromNumber(_lanes.Length));
         }
     }
+
+    // A value as a lane keeps it (Lane.Published): a state by its name, a place of a list as "name#index".
+    private static void give(LumenPlayer movie, string key, LumenHostValue value, int drum)
+    {
+        if (key.IndexOf('#') is var at and >= 0)
+            movie.PublishItem(key[..at], int.Parse(key.AsSpan(at + 1), System.Globalization.CultureInfo.InvariantCulture), value, drum);
+        else
+            movie.Publish(key, value, drum);
+    }
+
+    private static string nameOf(string key) => key.IndexOf('#') is var at and >= 0 ? key[..at] : key;
 
     private void start(IReadOnlyList<PlayableChart> charts, LumenGameSceneInstance scene,
         IReadOnlyList<TaikoCourse> courses, int side, WaiwaiComposition? waiwai,
@@ -867,25 +877,47 @@ internal sealed class TaikoGameplayPresentation(IGameplaySkin gameplaySkin, Acti
                 .Select(static pair => pair.Value.Player).ToArray();
             // Not the game's movies: some values change every frame, and a lane has some forty of them.
             var readers = mine.Where(static movie => movie.ReadsProvider).ToArray();
+            foreach (var movie in readers) movie.BelongToDrum();
             var published = Published;
+            // The movies that can read a value: most of a stage's forty can't, and a hit changes six values.
+            var able = new Dictionary<string, (LumenPlayer[] Mine, LumenPlayer[] Everyone)>(StringComparer.Ordinal);
+            var (readersAt, everyoneAt) = (LumenPlayer.ReadersChanged, Everyone);
+            (LumenPlayer[] Mine, LumenPlayer[] Everyone) ableTo(string name) => able.TryGetValue(name, out var movies) ? movies
+                : able[name] = ([.. readers.Where(movie => movie.MayRead(name))], [.. Everyone.Where(movie => movie.MayRead(name))]);
+            void catchUp() // a movie asks for something it was not told of: everything so far, once more (it takes what it lacks)
+            {
+                if (readersAt == LumenPlayer.ReadersChanged && everyoneAt == Everyone)
+                    return;
+                (readersAt, everyoneAt) = (LumenPlayer.ReadersChanged, Everyone);
+                able.Clear();
+                foreach (var (key, value) in published.ToArray())
+                {
+                    foreach (var movie in readers.Where(movie => movie.MayRead(nameOf(key)))) give(movie, key, value, 0);
+                    foreach (var movie in Everyone.Where(movie => movie.MayRead(nameOf(key)))) give(movie, key, value, Drum);
+                }
+            }
             void publish(string name, LumenHostValue value)
             {
+                catchUp();
                 if (published.TryGetValue(name, out var before) && before == value)
                     return; // most ticks nothing changed: not worth a walk over the movies
                 published[name] = value;
-                foreach (var movie in readers) movie.Publish(name, value);
-                foreach (var movie in Everyone) movie.Publish(name, value, Drum);
+                var (own, all) = ableTo(name);
+                foreach (var movie in own) movie.Publish(name, value);
+                foreach (var movie in all) movie.Publish(name, value, Drum);
                 gameMovies.State(name, value);
             }
             // A place of a list (WdKind.List), kept in Published under "name#index".
             void publishItem(string name, int index, LumenHostValue value)
             {
+                catchUp();
                 var key = $"{name}#{index}";
                 if (published.TryGetValue(key, out var before) && before == value)
                     return;
                 published[key] = value;
-                foreach (var movie in readers) movie.PublishItem(name, index, value);
-                foreach (var movie in Everyone) movie.PublishItem(name, index, value, Drum);
+                var (own, all) = ableTo(name);
+                foreach (var movie in own) movie.PublishItem(name, index, value);
+                foreach (var movie in all) movie.PublishItem(name, index, value, Drum);
                 gameMovies.Item(name, index, value);
             }
             void emit(string name, params ReadOnlySpan<LumenHostValue> arguments)
