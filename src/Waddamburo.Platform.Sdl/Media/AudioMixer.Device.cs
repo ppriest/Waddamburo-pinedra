@@ -15,6 +15,9 @@ public sealed partial class AudioMixer
     private TimeSpan _streamAhead;
     private const int LiveAheadFrames = 2048;
     private const int ReadFrames = 4096;
+    // What a sound started now puts in at once, in reads, and each pump after it: two seconds of a looped track in one go
+    // held the mixer for 50 to 80 ms on the MiSTer, and the game's thread with it.
+    private const int StartReads = 2, PumpReads = 1;
 
     private Func<IVoiceChannel>? _createStream;
     private readonly List<DeviceVoice> _deviceVoices = [];
@@ -69,8 +72,8 @@ public sealed partial class AudioMixer
         var voice = new DeviceVoice(handle, bus, volume, _createStream(), clip, loop, source, source is ScrubAudioSource);
         voice.Stream.Gain = gainOf(voice);
         _deviceVoices.Add(voice);
-        // What can go now goes now (a clip whole): the pump only tops up.
-        fill(voice, aheadFrames(voice, null));
+        // What can go now goes now (a clip whole, the start of the rest): the pump tops up.
+        fill(voice, aheadFrames(voice, null), StartReads);
         return voice;
     }
 
@@ -100,7 +103,7 @@ public sealed partial class AudioMixer
                     continue;
                 }
                 if (!voice.Paused)
-                    fill(voice, aheadFrames(voice, ahead));
+                    fill(voice, aheadFrames(voice, ahead), ahead is null ? PumpReads : int.MaxValue);
                 voice.Stream.Gain = gainOf(voice);
                 if (voice.Ended && voice.Stream.QueuedFrames == 0)
                 {
@@ -114,7 +117,7 @@ public sealed partial class AudioMixer
     private long aheadFrames(DeviceVoice voice, TimeSpan? ahead) => voice.Live ? LiveAheadFrames
         : (long)(Math.Max(_streamAhead.TotalSeconds, ahead?.TotalSeconds ?? 0) * Format.SampleRate);
 
-    private void fill(DeviceVoice voice, long target)
+    private void fill(DeviceVoice voice, long target, int reads)
     {
         var channels = Format.Channels;
         if (_scratch.Length < ReadFrames * channels)
@@ -133,7 +136,7 @@ public sealed partial class AudioMixer
                 return;
             }
             var (loopStart, loopEnd) = clip.LoopRegion is { } region ? (region.StartFrame, region.EndFrame) : (0, clip.FrameCount);
-            while ((long)voice.Stream.QueuedFrames < target && loopEnd > loopStart)
+            while (reads-- > 0 && (long)voice.Stream.QueuedFrames < target && loopEnd > loopStart)
             {
                 if (voice.ClipPosition >= loopEnd)
                     voice.ClipPosition = loopStart;
@@ -146,7 +149,7 @@ public sealed partial class AudioMixer
             return;
         }
         var source = voice.Source!;
-        while (!voice.Ended && (long)voice.Stream.QueuedFrames < target)
+        while (reads-- > 0 && !voice.Ended && (long)voice.Stream.QueuedFrames < target)
         {
             var samples = source.Read(_scratch.AsSpan(0, ReadFrames * channels));
             if (samples < 0 || samples % channels != 0)
