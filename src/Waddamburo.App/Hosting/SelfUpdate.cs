@@ -333,14 +333,14 @@ internal static class SelfUpdate
         : PlatformInfo.IsSwitch ? SwitchNro.Path
         : null;
 
-    /// <summary>The window title: the release version (and a nightly's commit), or "dev" and the commit for other builds.</summary>
+    /// <summary>The window title: the release version (and a nightly's commit), or "dev" and the commit for a development build.</summary>
     public static string WindowTitle
     {
         get
         {
             return currentVersion() is { } version
                 ? $"Waddamburo v{version}{(nightly && commit.Length >= 7 ? $" nightly ({commit[..7]})" : "")}"
-                : $"Waddamburo dev{(commit.Length >= 7 ? $" ({commit[..7]})" : "")}";
+                : BuildInfo.Dev ? $"Waddamburo dev{(commit.Length >= 7 ? $" ({commit[..7]})" : "")}" : BuildInfo.Mark;
         }
     }
 

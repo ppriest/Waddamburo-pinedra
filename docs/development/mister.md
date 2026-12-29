@@ -29,7 +29,7 @@ The game is a standalone Pinedra port (Pinedra SDK, `docs/08-shipping.md`), in `
 | Path | What |
 | --- | --- |
 | `app/` | `out/mister/app` from `eng/mister/build-app.ps1` (below), the native libraries from `eng/mister/build-native.sh`, and Debian 12's `ld-linux-armhf.so.3` |
-| `lib/` | Debian 12's glibc and the libraries the MiSTer lacks, and the SDK's `lib/` (its `libGL.so.1`) |
+| `lib/` | Debian 12's glibc and the libraries the MiSTer lacks, and the SDK's `libGL.so.1` |
 | `core/Waddamburo.rbf` | A copy of the SDK's `core/Pinedra SDK.rbf`, from the same SDK as `lib/` |
 | `gl/half/` | The texture pack (below) |
 | `usrdir/data/` | The game's `data` folder; the game writes its settings and logs to `usrdir/waddamburo/` |
@@ -52,8 +52,40 @@ section of `MiSTer.ini` applies to it. The launcher logs to `/tmp/pnd-launcher-*
 `usrdir/waddamburo/logs/latest.log`.
 
 Nothing is unpacked on the board: its ARM and SD card are slow at that. Copy the files in place with the card in a
-PC, or over the network, and copy only the files that changed. No script puts the native libraries into `app/`, or
-assembles `lib/`, yet.
+PC, or over the network, and copy only the files that changed (`package.ps1 -Card`, below).
+
+## Package
+
+```powershell
+./eng/mister/package.ps1 -Sdk <Pinedra SDK> [-Card E:\]
+```
+
+It builds the program and puts everything the card needs, but for the game's data and the texture pack, into
+`out/mister/package`, laid out as on the card, and into `out/mister/Waddamburo-<version>.zip`. `lib/` and the
+loader come out of the `eng/mister` container, the core and the driver from the one SDK, the native libraries and
+their licences from what `build-native.sh` exported. `-Card` then copies to the card (or a network share of it) what
+changed: `app/`, `lib/`, `core/` and `licenses/` become the package's, everything else there stays.
+
+The package starts without Green's data, in Waddamburo's own frontend. `port/README.txt` goes with it and says how to
+install it.
+
+The version is upstream's last release with `-mister` (`-Version`). `SelfUpdate` never replaces this build: it only
+updates an AppImage, a Windows program or the Switch's, and only one whose version is a plain X.Y.Z. An update is a
+new package.
+
+Before the package is given to others, `docs/legal/release-content-policy.md` applies as to any release. Open for this
+one: FFmpeg's sources and the files to link it again (`eng/package.sh` publishes both for its targets) are not made for
+`linux-arm-package`.
+
+## Waddamburo's own frontend
+
+`movies/` (a submodule: `git submodule update --init movies`) goes into `app/` with the build. Settings, General,
+Frontend switches; the game starts again in the same process. Its SVG textures are drawn on the ARM as the screens
+load, at half size where Green's art is kept at half (`GameMovieContent.PixelsPerUnitFor`); the texture pack holds
+Green's art only.
+
+OpenGL 1.x has no shaders. A clip that a skin's shader draws as added light (the menus' `menu_bg`) is left out
+(`RenderQuadRules.ShaderLight`), any other is drawn with its texture.
 
 ## The native program
 

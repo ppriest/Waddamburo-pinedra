@@ -1,6 +1,7 @@
 #!/bin/sh
 # Builds native presets inside the eng/mister container, on the container's own disk (a Windows
-# bind mount is slow for FFmpeg's many small files), then exports each preset's staged libraries.
+# bind mount is slow for FFmpeg's many small files), then exports each preset's staged libraries and their
+# licences.
 #
 #     docker build -t waddamburo-mister eng/mister
 #     docker run --rm -v <repo>/native:/src/native:ro -v <repo>/eng:/src/eng:ro \
@@ -26,4 +27,9 @@ for preset in "$@"; do
   mkdir -p "$out"
   cp /w/out/build/native/$rid/$preset/stage/Release/lib/*.so "$out/"
   file "$out"/*.so
+  build=/w/out/build/native/$rid/$preset
+  licenses=/export/$rid/$preset/licenses
+  mkdir -p "$licenses"
+  cp -r "$build"/ffmpeg/prefix/licenses/* "$build"/vgmstream/licenses/* "$build"/freetype/prefix/licenses/* \
+    "$build"/bgfx/prefix/licenses/* "$build"/bungee/licenses/* "$licenses/"
 done

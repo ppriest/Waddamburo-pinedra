@@ -4,10 +4,11 @@
 # The .NET SDK builds no such program for 32-bit ARM on a PC, so its steps are run here: the publish for linux-arm, the
 # ahead-of-time compiler with the switches in app.rsp, and the link in the eng/mister container.
 # See docs/development/mister.md.
-# usage: ./eng/mister/build-app.ps1 [-AotVersion 10.0.5]
+# usage: ./eng/mister/build-app.ps1 [-AotVersion 10.0.5] [-Version 0.39.0-mister]
 #   -AotVersion: the version of .NET's NativeAOT packages; dotnet restore downloads them the first time
+#   -Version: the game's; without it a development build (0.0.0-dev)
 [CmdletBinding()]
-param([string] $AotVersion = '10.0.5')
+param([string] $AotVersion = '10.0.5', [string] $Version = '0.0.0-dev')
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -24,7 +25,7 @@ $pack = Join-Path $packages "microsoft.netcore.app.runtime.nativeaot.linux-arm/$
 
 # Its own intermediate folder: the program is compiled from plain IL, a normal publish has precompiled code in it.
 dotnet publish (Join-Path $root 'src/Waddamburo.App') -c Release -r linux-arm --self-contained -p:PublishReadyToRun=false `
-    "-p:IntermediateOutputPath=$obj/il/" -o $app
+    "-p:IntermediateOutputPath=$obj/il/" "-p:Version=$Version" -o $app
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $framework = @(Get-ChildItem "$pack/lib/net10.0", "$pack/native" -Filter *.dll)
