@@ -337,11 +337,29 @@ internal sealed class TextFieldTextures : IDisposable
     private static void straighten(RgbaTextSurface surface)
     {
         var pixels = surface.Pixels.AsSpan(0, checked((int)(surface.Width * surface.Height * 4)));
-        for (var i = 0; i < pixels.Length; i += 4)
-            if (pixels[i + 3] is > 0 and < 255 and var alpha)
-                for (var c = 0; c < 3; c++)
-                    pixels[i + c] = (byte)Math.Min(255, pixels[i + c] * 255 / alpha);
+        Straighten(pixels);
         Spread(pixels, checked((int)surface.Width));
+    }
+
+    // 255 / alpha in 24-bit fractions, rounded up: exact for every channel and alpha, and no division per channel.
+    private static readonly uint[] PerAlpha = [0, .. Enumerable.Range(1, 254).Select(static alpha => 255 * (((1u << 24) + (uint)alpha - 1) / (uint)alpha))];
+
+    /// <summary>Premultiplied RGBA made straight: each channel * 255 / alpha.</summary>
+    internal static void Straighten(Span<byte> pixels)
+    {
+        var colours = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels);
+        for (var at = 0; at < colours.Length; at++)
+        {
+            var colour = colours[at];
+            var alpha = colour >> 24;
+            if (alpha is 0 or 255)
+                continue;
+            ulong scale = PerAlpha[alpha];
+            colours[at] = alpha << 24
+                | (uint)Math.Min(255, (colour >> 16 & 0xff) * scale >> 24) << 16
+                | (uint)Math.Min(255, (colour >> 8 & 0xff) * scale >> 24) << 8
+                | (uint)Math.Min(255, (colour & 0xff) * scale >> 24);
+        }
     }
 
     private RenderTextureId upload((LumenNativeSurfaceKey, int) id, RgbaTextSurface surface)
@@ -383,6 +401,11 @@ internal sealed class TextFieldTextures : IDisposable
     {
         var colours = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, uint>(pixels);
         var height = colours.Length / width;
+        if (reach == 1)
+        {
+            spreadOnce(colours, width, height);
+            return;
+        }
         List<int> edge = [], next = [];
         for (var at = 0; at < colours.Length; at++)
             if (colours[at] >> 24 != 0 && besideClear(colours, at))
@@ -412,6 +435,52 @@ internal sealed class TextFieldTextures : IDisposable
                     if (all[y * width + x] >> 24 == 0)
                         return true;
             return false;
+        }
+    }
+
+    // A reach of 1 (every text) in one pass: a clear pixel takes the first drawn one around it, row by row from the top
+    // left. Only the stretch of a row that has something drawn in or next to it is looked at.
+    private static void spreadOnce(Span<uint> colours, int width, int height)
+    {
+        var (above, own) = ((From: width, To: -1), extent(colours, 0));
+        for (var y = 0; y < height; y++)
+        {
+            var below = y + 1 < height ? extent(colours, y + 1) : (From: width, To: -1);
+            var from = Math.Max(0, Math.Min(above.From, Math.Min(own.From, below.From)) - 1);
+            var to = Math.Min(width - 1, Math.Max(above.To, Math.Max(own.To, below.To)) + 1);
+            (above, own) = (own, below);
+            if (from > to)
+                continue;
+            var row = y * width;
+            // Three columns of three pixels, a bit for each drawn one: above 1, this row 2, below 4.
+            int left = 0, middle = from > 0 ? 0 : column(colours, from), right;
+            if (from > 0)
+                (left, middle) = (column(colours, from - 1), column(colours, from));
+            for (var x = from; x <= to; x++, left = middle, middle = right)
+            {
+                right = x + 1 < width ? column(colours, x + 1) : 0;
+                if ((middle & 2) != 0 || (left | middle | right) == 0)
+                    continue;
+                var beside =
+                    (left & 1) != 0 ? -width - 1 : (middle & 1) != 0 ? -width : (right & 1) != 0 ? -width + 1
+                    : (left & 2) != 0 ? -1 : (right & 2) != 0 ? 1
+                    : (left & 4) != 0 ? width - 1 : (middle & 4) != 0 ? width : width + 1;
+                colours[row + x] = colours[row + x + beside] & 0xffffff;
+            }
+
+            int column(Span<uint> all, int x) =>
+                (y > 0 && all[row - width + x] >> 24 != 0 ? 1 : 0)
+                | (all[row + x] >> 24 != 0 ? 2 : 0)
+                | (y + 1 < height && all[row + width + x] >> 24 != 0 ? 4 : 0);
+        }
+
+        (int From, int To) extent(Span<uint> all, int y)
+        {
+            var row = all.Slice(y * width, width);
+            int from = 0, to = width - 1;
+            while (from < width && row[from] >> 24 == 0) from++;
+            while (to > from && row[to] >> 24 == 0) to--;
+            return from == width ? (width, -1) : (from, to);
         }
     }
 

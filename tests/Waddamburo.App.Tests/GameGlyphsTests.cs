@@ -20,6 +20,47 @@ public sealed class GameGlyphsTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(1, 9)]
+    [InlineData(9, 1)]
+    [InlineData(37, 23)]
+    public void EveryClearPixelTakesTheFirstDrawnOneAroundIt(int width, int height)
+    {
+        var random = new Random(1);
+        foreach (var drawn in (double[])[0, .02, .3, .9, 1])
+        {
+            var before = new uint[width * height];
+            foreach (ref var pixel in before.AsSpan())
+                pixel = random.NextDouble() < drawn ? (uint)random.NextInt64(1L << 24, 1L << 32) : 0;
+            var after = (uint[])before.Clone();
+            TextFieldTextures.Spread(System.Runtime.InteropServices.MemoryMarshal.AsBytes(after.AsSpan()), width);
+            for (var at = 0; at < before.Length; at++)
+                Assert.Equal(before[at] != 0 ? before[at] : firstAround(at), after[at]);
+
+            uint firstAround(int at)
+            {
+                for (var y = Math.Max(0, at / width - 1); y <= Math.Min(height - 1, at / width + 1); y++)
+                    for (var x = Math.Max(0, at % width - 1); x <= Math.Min(width - 1, at % width + 1); x++)
+                        if (before[y * width + x] != 0)
+                            return before[y * width + x] & 0xffffff;
+                return 0;
+            }
+        }
+    }
+
+    [Fact]
+    public void StraightAlphaIsTheChannelOverItsAlpha()
+    {
+        for (var alpha = 0; alpha < 256; alpha++)
+            for (var channel = 0; channel < 256; channel++)
+            {
+                byte[] pixel = [(byte)channel, 0, (byte)(channel / 2), (byte)alpha];
+                TextFieldTextures.Straighten(pixel);
+                byte straight(int value) => (byte)(alpha is 0 or 255 ? value : Math.Min(255, value * 255 / alpha));
+                Assert.Equal([straight(channel), 0, straight(channel / 2), (byte)alpha], pixel);
+            }
+    }
+
     private readonly string _folder = Directory.CreateTempSubdirectory("waddamburo-glyphs").FullName;
 
     public void Dispose()
