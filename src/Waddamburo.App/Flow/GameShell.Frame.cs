@@ -195,7 +195,7 @@ internal sealed partial class GameShell
     private RenderFrame createFrame(double interpolationFraction)
     {
         // Packages loaded from now on draw their SVGs for the window's size (the stage is 720 units tall).
-        Presentation.GameMovieContent.PixelsPerUnit = Presentation.GameMovieContent.PixelsPerUnitFor(Application.DrawnHeight);
+        Presentation.GameMovieContent.PixelsPerUnit = Presentation.GameMovieContent.PixelsPerUnitFor(Application.DrawnHeight, Application.GlArtSize == "half");
         // And those already up are drawn again for a resized window.
         Presentation.SceneTextures.Sharpen(Application, Presentation.GameMovieContent.PixelsPerUnit);
         if (Modal.Timed)

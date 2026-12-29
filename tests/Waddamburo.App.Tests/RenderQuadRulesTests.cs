@@ -25,4 +25,15 @@ public sealed class RenderQuadRulesTests
     [Fact]
     public void ATransparentMaskStays() =>
         Assert.False(RenderQuadRules.Invisible(quad(0, 0, 1, 1, alpha: 0) with { MaskOperation = RenderMaskOperation.Push }));
+
+    [Theory]
+    [InlineData("menu_bg", RenderBlend.Add, true)]
+    [InlineData("menu_bg", RenderBlend.Normal, false)] // its texture is a picture
+    [InlineData("", RenderBlend.Add, false)] // parameters only: the default shader
+    [InlineData(null, RenderBlend.Add, false)]
+    public void AnAddedQuadWithAShaderIsOnlyLight(string? shader, RenderBlend blend, bool light) =>
+        Assert.Equal(light, RenderQuadRules.ShaderLight(quad(0, 0, 1, 1) with
+        {
+            Blend = blend, Shader = shader is null ? null : new(shader, default, default),
+        }));
 }

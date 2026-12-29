@@ -321,7 +321,7 @@ internal sealed unsafe partial class GlRenderDevice : IRenderDevice
         for (var index = 0; index < quads.Length; index++)
         {
             ref readonly var quad = ref quads[index];
-            if (RenderQuadRules.Invisible(quad))
+            if (RenderQuadRules.Invisible(quad) || RenderQuadRules.ShaderLight(quad))
                 continue;
             if (texture is null || quad.Texture.Value != textureId)
                 (texture, textureId) = (textureOf(quad), quad.Texture.Value);

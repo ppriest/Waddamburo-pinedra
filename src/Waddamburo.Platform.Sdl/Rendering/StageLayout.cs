@@ -94,6 +94,13 @@ internal static class RenderQuadRules
             || a.Y <= 0 && b.Y <= 0 && c.Y <= 0 && d.Y <= 0 || a.Y >= 1 && b.Y >= 1 && c.Y >= 1 && d.Y >= 1;
     }
 
+    /// <summary>
+    /// Whether a quad is only the light a skin's shader adds (the menus' menu_bg). A renderer without shaders leaves it out:
+    /// its own texture, added instead, lies over the whole picture as a grey wash.
+    /// </summary>
+    public static bool ShaderLight(in RenderQuad quad) => quad.Blend == RenderBlend.Add && quad.Shader is { Name.Length: > 0 }
+        && quad.MaskOperation == RenderMaskOperation.Draw;
+
     public static void Validate(RenderFrame frame, Func<RenderTextureId, bool> knownTexture)
     {
         validateColor(frame.ClearColor, nameof(frame.ClearColor));

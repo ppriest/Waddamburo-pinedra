@@ -1003,7 +1003,7 @@ internal sealed partial class GameShell : IDisposable
             MovieContent.DecodeImage = GameMovieContent.DecodeImage;
             MovieContent.DecodeSized = GameMovieContent.DecodeSized;
             MovieContent.PixelsPerUnit = static () => GameMovieContent.PixelsPerUnit;
-            GameMovieContent.PixelsPerUnit = GameMovieContent.PixelsPerUnitFor(Application.DrawnHeight);
+            GameMovieContent.PixelsPerUnit = GameMovieContent.PixelsPerUnitFor(Application.DrawnHeight, Application.GlArtSize == "half");
             MovieContent.BundledRoot = Waddamburo.Game.Scenes.InstalledSkins.Bundled;
             // Nijiiro's frontend shows Green's overlays too: their art comes from the Green install, when there is one.
             if (Frontend.GreenOverlays && Boot.HasGreenData)
